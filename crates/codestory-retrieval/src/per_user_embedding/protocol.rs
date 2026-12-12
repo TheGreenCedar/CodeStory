@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub const PER_USER_EMBEDDING_BOOTSTRAP_VERSION: u32 = 1;
+// Peers must decode the envelope before comparing engine contracts. Keep it
+// stable so an older owner can reject a new client and drain only when idle.
+pub const PER_USER_EMBEDDING_ENVELOPE_VERSION: u32 = 1;
 pub const PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION: u32 = 2;
 pub const PER_USER_EMBEDDING_PROTOCOL_V1: &str = "codestory.per-user-embedding/v1";
 pub const PER_USER_EMBEDDING_SERVER_SNAPSHOT_SCHEMA_VERSION: u32 = 2;

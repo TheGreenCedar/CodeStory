@@ -61,6 +61,59 @@ fn pure_rpc_replays_once_and_only_once_on_typed_loss() {
 }
 
 #[test]
+fn only_activation_can_follow_an_idle_owner_through_upgrade() {
+    use BootstrapConnectOutcome::{Connected, HelloOwner, NoOwner, OwnerUnresponsive};
+    use EmbeddingConnectIntent::{Activate, Observe};
+    let draining = "embedding_server_draining";
+    let busy = "embedding_server_incompatible_active_owner";
+    for (intent, code, should_replace) in [
+        (Activate, draining, true),
+        (Activate, busy, false),
+        (Observe, draining, false),
+        (Observe, busy, false),
+    ] {
+        let transport = BootstrapTestTransport::new(
+            [HelloOwner(code), OwnerUnresponsive, NoOwner, Connected],
+            Connected,
+            Duration::from_millis(20),
+        );
+        let client = test_client(transport.clone());
+        let result = client.connect(intent, intent == Activate);
+        if should_replace {
+            result.expect("the previous owner released authority");
+        } else {
+            let error = result.err().expect("must report the existing owner");
+            assert_eq!(
+                error.downcast_ref::<PerUserEmbeddingError>().unwrap().code,
+                code
+            );
+            assert_eq!(transport.connect_count.load(Ordering::Acquire), 1);
+        }
+        assert_eq!(
+            transport.spawn_count.load(Ordering::Acquire),
+            usize::from(should_replace)
+        );
+    }
+}
+
+#[test]
+fn expired_idle_handoff_cannot_start_a_new_owner() {
+    use BootstrapConnectOutcome::{Connected, HelloOwner, NoOwner};
+    let transport = BootstrapTestTransport::new(
+        [HelloOwner("embedding_server_draining"), NoOwner, Connected],
+        Connected,
+        Duration::from_millis(1),
+    );
+    let error = test_client(transport.clone())
+        .connect(EmbeddingConnectIntent::Activate, true)
+        .err()
+        .expect("the first retry delay consumed the handoff budget");
+    assert!(error.to_string().contains("embedding_server_start_timeout"));
+    assert_eq!(transport.spawn_count.load(Ordering::Acquire), 0);
+    assert_eq!(transport.connect_count.load(Ordering::Acquire), 1);
+}
+
+#[test]
 fn windows_pipe_closing_write_loss_is_classified_and_replayed_exactly_once() {
     let transport = BootstrapTestTransport::new(
         [
@@ -568,5 +621,6 @@ fn post_spawn_owner_convergence_is_hard_bounded() {
 
     assert!(error.to_string().contains("embedding_server_start_timeout"));
     assert_eq!(transport.spawn_count.load(Ordering::Acquire), 1);
-    assert_eq!(transport.connect_count.load(Ordering::Acquire), 4);
+    // The final sleep exhausts the budget before another connection can start.
+    assert_eq!(transport.connect_count.load(Ordering::Acquire), 3);
 }

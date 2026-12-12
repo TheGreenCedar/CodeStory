@@ -20,6 +20,33 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[test]
+fn upgrade_hello_reaches_the_previous_owner_without_accepting_its_snapshot() {
+    let hello = request(
+        "upgrade",
+        EmbeddingCompatibility::current(true),
+        test_hello_operation("activate"),
+    );
+    // The released owner validates the outer frame before comparing engine contracts.
+    assert_eq!(hello.protocol, "codestory.per-user-embedding/v1");
+    assert_eq!(hello.schema_version, 1);
+    assert_ne!(hello.compatibility.protocol_schema_version, 1);
+
+    let mut previous = hello;
+    previous.compatibility.protocol_schema_version = 1;
+    let (stream, output) = MemoryStream::new(encode_test_frame(&previous, &[]), true);
+    let state = test_server_state();
+    serve_embedding_connection(Arc::clone(&state), Box::new(stream))
+        .expect("the previous client gets a correlated rejection");
+    let (mut reader, _) = MemoryStream::new(output.lock().unwrap().clone(), true);
+    let (reply, _) = read_frame::<super::super::EmbeddingProtocolResponse>(&mut reader).unwrap();
+    assert_eq!(reply.schema_version, 1);
+    assert_eq!(reply.request_id, "upgrade");
+    assert!(reply.result.is_none());
+    assert_eq!(reply.error.unwrap().code, "embedding_server_draining");
+    assert!(state.draining.load(Ordering::Acquire));
+}
+
+#[test]
 fn response_correlation_and_protocol_hashes_are_enforced() {
     let response = success_response("wrong", EmbeddingResult::Released);
     let (mut stream, _) = MemoryStream::new(encode_test_frame(&response, &[]), true);

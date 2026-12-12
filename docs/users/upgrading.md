@@ -13,17 +13,15 @@ protocol revisions, `context`, `packet`, `search` and `snippet` can return
 new fields. An application that keeps a strict 0.17.7 output schema can reject
 those replies.
 
-The first index refresh can rebuild derived data. Keep the existing cache and
-let CodeStory prepare it. If you may need to return to 0.17.7, stop the clients
-that use the cache and copy it, including the annotation sidecar, before
-upgrading. Keep the verified 0.17.7 archive with the copy. To return to 0.17.7,
-stop the 0.18 clients and use the matching old plugin and CLI with that
-pre-upgrade copy. Retain the newer cache separately for annotations written
-after the upgrade.
+If you may need to return to 0.17.7, [back up the complete cache](#cache-upgrade-and-rollback)
+before the first refresh. A copy of the project directory alone can leave
+search without its shared files.
 
-Lookups can read live files while the local navigation index is missing or
-stale. A normal refresh restores the semantic projection after a core-only
-refresh. If the runtime is unavailable, continue with direct source reads.
+Lookups can read live files during a rebuild. A core-only refresh restores
+navigation first. If full search is still unavailable, follow the
+`retrieval index` command printed by the CLI. The new client waits for an
+idle 0.17.7 embedding server to exit. If the server is busy, finish its
+current work before trying again.
 
 ## From 0.17.5 to 0.17.6
 
@@ -133,13 +131,21 @@ indexed-call verifier.
 
 ## Cache upgrade and rollback
 
-The current cache uses schema 35 and immutable core generations, replacing
-schema 31's single core database. Normal managed preparation upgrades or
-rebuilds derived state; bookmarks and user annotations are moved to the
-annotations sidecar before core replacement. An interrupted legacy incremental
-run is recovered by a complete refresh; its incomplete core is never offered
-as a rollback generation. No manual cache deletion is part of the normal
-upgrade.
+Stop the clients using the cache. Save the whole cache root, including the
+shared retrieval files and annotations, with the verified plugin and CLI
+archive for the version you are leaving. Keep the archive checksum.
+
+To roll back, stop the newer clients and reopen the saved cache with the
+matching older plugin and CLI. Keep the newer cache separately for annotations
+added after the backup. If 0.17.7 reports `embedding_server_draining` on
+its first search, let the newer server exit and retry the search. If files
+have been edited since the backup, let the old CLI refresh its index and
+search data before requesting results with `--refresh none`.
+
+Managed preparation upgrades or rebuilds derived data. It preserves bookmarks
+and user annotations separately before replacing the core. An interrupted
+legacy upgrade triggers a complete refresh. Only a complete core can become
+the rollback generation. Leave the cache in place during a normal upgrade.
 
 Incremental refresh stays incremental on filesystems without native file
 cloning. CodeStory copies the sealed core image in cancellable chunks when a
@@ -159,16 +165,6 @@ deferred and retried on a later publication or retention pass. Status, doctor,
 and readiness report pending retirement without performing cleanup; cache
 inventory lists standalone legacy bytes separately. User annotations are
 preserved in their own sidecar.
-
-Before an upgrade where rollback is required, stop clients using that cache and
-preserve a complete pre-upgrade copy, including its annotation sidecar. Keep the
-0.17.5 archive and its verified checksum with that backup. A version string
-alone does not distinguish a published archive from a development build.
-
-For rollback, stop the newer clients and use the authenticated old archive with
-the preserved pre-upgrade cache copy. Do not point 0.17.5 at an upgraded cache.
-Keep the newer cache separately so annotations added after the snapshot remain
-recoverable; restoring an earlier copy does not include those later changes.
 
 Use explicit isolated roots for upgrade tests. If preparation fails, preserve
 its diagnostic and previous publication before taking the focused recovery

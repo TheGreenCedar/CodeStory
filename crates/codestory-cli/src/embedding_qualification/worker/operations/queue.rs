@@ -1,14 +1,12 @@
 use super::super::gate::{POLL, elapsed, project_identity_sha256, sha256_bytes};
-use super::super::protocol::{
-    authenticate_snapshot, client_hello_operation, read_protocol_frame, write_protocol_frame,
-};
+use super::super::protocol::{read_protocol_frame, validated_hello, write_protocol_frame};
 use anyhow::{Context, Result, bail};
 use codestory_retrieval::{
     AwakeMonotonicClock, EmbeddingCompatibility, EmbeddingOperation, EmbeddingProtocolRequest,
     EmbeddingProtocolResponse, EmbeddingQualificationParameters,
-    EmbeddingQualificationWorkerQueueOperation as WorkerQueueOperation, EmbeddingResult,
-    EmbeddingServerStream, PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
-    PER_USER_EMBEDDING_PROTOCOL_V1, PerUserEmbeddingClient, SidecarRuntimeConfig,
+    EmbeddingQualificationWorkerQueueOperation as WorkerQueueOperation, EmbeddingServerStream,
+    PER_USER_EMBEDDING_ENVELOPE_VERSION, PER_USER_EMBEDDING_PROTOCOL_V1, PerUserEmbeddingClient,
+    SidecarRuntimeConfig,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -186,31 +184,8 @@ pub(in crate::embedding_qualification::worker) fn run_queue_operation(
         }
     };
     let transport_identity = stream.identity().clone();
-    EmbeddingServerStream::set_read_timeout(&stream, Some(Duration::from_secs(2)))?;
-    EmbeddingServerStream::set_write_timeout(&stream, Some(Duration::from_secs(2)))?;
+    let hello_snapshot = validated_hello(&mut stream, &transport, &runtime, clock.as_ref())?;
     let compatibility = EmbeddingCompatibility::current(runtime.embedding.allow_cpu);
-    let hello_id = format!("{correlation_id}-hello");
-    write_protocol_frame(
-        &mut stream,
-        &EmbeddingProtocolRequest {
-            protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-            schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
-            request_id: hello_id.clone(),
-            compatibility: compatibility.clone(),
-            operation: client_hello_operation("activate", &transport),
-        },
-        &[],
-    )?;
-    let (hello, hello_payload): (EmbeddingProtocolResponse, Vec<u8>) =
-        read_protocol_frame(&mut stream)?;
-    if !hello_payload.is_empty() || hello.request_id != hello_id || hello.error.is_some() {
-        bail!("embedding_qualification_queue_hello_invalid");
-    }
-    let hello_snapshot = match hello.result {
-        Some(EmbeddingResult::Hello { snapshot, .. }) => *snapshot,
-        _ => bail!("embedding_qualification_queue_hello_missing"),
-    };
-    authenticate_snapshot(&hello_snapshot, &transport_identity)?;
     let scope_seed = runtime
         .project_identity
         .as_ref()
@@ -241,7 +216,7 @@ pub(in crate::embedding_qualification::worker) fn run_queue_operation(
         &mut stream,
         &EmbeddingProtocolRequest {
             protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-            schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
+            schema_version: PER_USER_EMBEDDING_ENVELOPE_VERSION,
             request_id: correlation_id.clone(),
             compatibility,
             operation,
@@ -257,7 +232,7 @@ pub(in crate::embedding_qualification::worker) fn run_queue_operation(
         read_protocol_frame(&mut stream)?;
     if response.request_id != correlation_id
         || response.protocol != PER_USER_EMBEDDING_PROTOCOL_V1
-        || response.schema_version != PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION
+        || response.schema_version != PER_USER_EMBEDDING_ENVELOPE_VERSION
         || (response.result.is_some() == response.error.is_some())
     {
         bail!("embedding_qualification_queue_response_invalid");

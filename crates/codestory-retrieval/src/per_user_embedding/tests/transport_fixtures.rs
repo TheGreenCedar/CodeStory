@@ -318,6 +318,7 @@ pub(super) enum ScriptOutcome {
     Loss,
     WriteDisconnect,
     HelloLoss,
+    HelloOwner(&'static str),
     HelloCapacity,
     HelloHandlerCapacity,
     Capacity,
@@ -450,6 +451,11 @@ impl ScriptStream {
         if matches!(self.outcome, ScriptOutcome::HelloLoss) {
             return Ok(None);
         }
+        if let ScriptOutcome::HelloOwner(code) = self.outcome {
+            let mut error = protocol_error(code, "incompatible server");
+            error.retry_class = "after_owner_idle".into();
+            return Ok(Some((failure_response(request_id, error), Vec::new())));
+        }
         if matches!(
             self.outcome,
             ScriptOutcome::HelloCapacity | ScriptOutcome::HelloHandlerCapacity
@@ -563,6 +569,7 @@ impl ScriptStream {
                 )))
             }
             ScriptOutcome::HelloLoss
+            | ScriptOutcome::HelloOwner(_)
             | ScriptOutcome::HelloCapacity
             | ScriptOutcome::HelloHandlerCapacity => {
                 Err(io::Error::other("query reached handshake-only stream"))

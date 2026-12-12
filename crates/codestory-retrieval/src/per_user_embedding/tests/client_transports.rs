@@ -148,6 +148,7 @@ pub(super) enum BootstrapConnectOutcome {
     Loss,
     WriteDisconnect,
     HelloLoss,
+    HelloOwner(&'static str),
     HelloCapacity,
     HelloHandlerCapacity,
     NoOwner,
@@ -377,6 +378,12 @@ impl EmbeddingClientTransport for BootstrapTestTransport {
                     ScriptStream::new(ScriptOutcome::WriteDisconnect, self.compatibility.clone())
                         .with_server_instance(format!("server-{server_generation}")),
                 ))
+            }
+            BootstrapConnectOutcome::HelloOwner(code) => {
+                EmbeddingConnectOutcome::Connected(Box::new(ScriptStream::new(
+                    ScriptOutcome::HelloOwner(code),
+                    self.compatibility.clone(),
+                )))
             }
             BootstrapConnectOutcome::HelloLoss => EmbeddingConnectOutcome::Connected(Box::new(
                 ScriptStream::new(ScriptOutcome::HelloLoss, self.compatibility.clone())

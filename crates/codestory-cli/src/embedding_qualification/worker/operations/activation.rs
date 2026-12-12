@@ -9,8 +9,7 @@ use codestory_retrieval::{
     AwakeMonotonicClock, EmbeddingCompatibility, EmbeddingProtocolRequest,
     EmbeddingProtocolResponse, EmbeddingQualificationWorkerError as WorkerError,
     EmbeddingQualificationWorkerProtocolExchange as WorkerProtocolExchange, EmbeddingServerStream,
-    PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION, PER_USER_EMBEDDING_PROTOCOL_V1,
-    SidecarRuntimeConfig,
+    PER_USER_EMBEDDING_ENVELOPE_VERSION, PER_USER_EMBEDDING_PROTOCOL_V1, SidecarRuntimeConfig,
 };
 use std::time::Duration;
 
@@ -45,7 +44,7 @@ pub(in crate::embedding_qualification::worker) fn run_activate_probe(
         &mut stream,
         &EmbeddingProtocolRequest {
             protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-            schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
+            schema_version: PER_USER_EMBEDDING_ENVELOPE_VERSION,
             request_id: request_id.clone(),
             compatibility: EmbeddingCompatibility::current(runtime.embedding.allow_cpu),
             operation: client_hello_operation("activate", &transport),
@@ -57,7 +56,7 @@ pub(in crate::embedding_qualification::worker) fn run_activate_probe(
     if !payload.is_empty()
         || response.request_id != request_id
         || response.protocol != PER_USER_EMBEDDING_PROTOCOL_V1
-        || response.schema_version != PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION
+        || response.schema_version != PER_USER_EMBEDDING_ENVELOPE_VERSION
         || response.result.is_some()
     {
         bail!("embedding_qualification_activate_response_invalid");

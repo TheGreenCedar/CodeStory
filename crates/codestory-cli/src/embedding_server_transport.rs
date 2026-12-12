@@ -4953,7 +4953,10 @@ mod tests {
             first.wait()?;
             return Ok(());
         }
-        if mode != "early_exit" {
+        if mode == "early_exit" {
+            // Let the parent verify the live group before this leader exits.
+            std::io::stdin().read_line(&mut String::new())?;
+        } else {
             std::thread::sleep(Duration::from_secs(30));
         }
         Ok(())
@@ -5021,6 +5024,7 @@ mod tests {
                 command
                     .arg("--exact")
                     .arg("embedding_server_transport::tests::qualification_invocation_group_probe_helper")
+                    .stdin(Stdio::piped())
                     .arg("--nocapture")
                     .env("CODESTORY_TEST_INVOCATION_GROUP_MODE", mode)
                     .env(
@@ -5145,6 +5149,7 @@ mod tests {
                     "{mode}: supervisor lost its group"
                 );
                 if mode == "early_exit" {
+                    drop(group.0.stdin.take());
                     assert_eq!(
                         receiver.recv_timeout(Duration::from_secs(5))?,
                         "CS_PROBE_EOF",

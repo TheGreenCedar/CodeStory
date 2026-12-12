@@ -5,9 +5,9 @@ use codestory_retrieval::{
     EmbeddingProtocolRequest, EmbeddingProtocolResponse,
     EmbeddingQualificationWorkerProtocolExchange as WorkerProtocolExchange, EmbeddingResult,
     EmbeddingServerSnapshot, EmbeddingServerStream, EmbeddingTransportIdentity,
-    PER_USER_EMBEDDING_CONSTANT_SET_SHA256, PER_USER_EMBEDDING_MAX_METADATA_BYTES,
-    PER_USER_EMBEDDING_MAX_PAYLOAD_BYTES, PER_USER_EMBEDDING_MEASUREMENT_PROTOCOL_SHA256,
-    PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION, PER_USER_EMBEDDING_PROTOCOL_SHA256,
+    PER_USER_EMBEDDING_CONSTANT_SET_SHA256, PER_USER_EMBEDDING_ENVELOPE_VERSION,
+    PER_USER_EMBEDDING_MAX_METADATA_BYTES, PER_USER_EMBEDDING_MAX_PAYLOAD_BYTES,
+    PER_USER_EMBEDDING_MEASUREMENT_PROTOCOL_SHA256, PER_USER_EMBEDDING_PROTOCOL_SHA256,
     PER_USER_EMBEDDING_PROTOCOL_V1, SidecarRuntimeConfig,
 };
 use serde::{Deserialize, Serialize};
@@ -78,7 +78,7 @@ pub(super) fn validated_hello_with_intent(
         stream,
         &EmbeddingProtocolRequest {
             protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-            schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
+            schema_version: PER_USER_EMBEDDING_ENVELOPE_VERSION,
             request_id: request_id.clone(),
             compatibility: compatibility.clone(),
             operation: client_hello_operation(intent, transport),
@@ -89,7 +89,7 @@ pub(super) fn validated_hello_with_intent(
     if !payload.is_empty()
         || response.request_id != request_id
         || response.protocol != PER_USER_EMBEDDING_PROTOCOL_V1
-        || response.schema_version != PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION
+        || response.schema_version != PER_USER_EMBEDDING_ENVELOPE_VERSION
         || response.error.is_some()
     {
         bail!("embedding_qualification_measurement_hello_invalid");
@@ -190,35 +190,8 @@ pub(super) fn run_protocol_exchange_on_stream(
     {
         bail!("embedding_qualification_stall_peer_unverified");
     }
-    EmbeddingServerStream::set_read_timeout(&stream, Some(Duration::from_secs(2)))?;
-    EmbeddingServerStream::set_write_timeout(&stream, Some(Duration::from_secs(2)))?;
+    let hello_snapshot = validated_hello(&mut stream, transport, runtime, clock)?;
     let compatibility = EmbeddingCompatibility::current(runtime.embedding.allow_cpu);
-    let hello_id = qualification_request_id("stall-hello", clock.now_ns());
-    write_protocol_frame(
-        &mut stream,
-        &EmbeddingProtocolRequest {
-            protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-            schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
-            request_id: hello_id.clone(),
-            compatibility: compatibility.clone(),
-            operation: client_hello_operation("activate", transport),
-        },
-        &[],
-    )?;
-    let (hello, payload): (EmbeddingProtocolResponse, Vec<u8>) = read_protocol_frame(&mut stream)?;
-    if !payload.is_empty()
-        || hello.request_id != hello_id
-        || hello.protocol != PER_USER_EMBEDDING_PROTOCOL_V1
-        || hello.schema_version != PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION
-        || hello.error.is_some()
-    {
-        bail!("embedding_qualification_stall_hello_invalid");
-    }
-    let hello_snapshot = match hello.result {
-        Some(EmbeddingResult::Hello { snapshot, .. }) => *snapshot,
-        _ => bail!("embedding_qualification_stall_hello_missing"),
-    };
-    authenticate_snapshot(&hello_snapshot, &transport_identity)?;
     let request_id = qualification_request_id(&format!("qualification-{class}"), clock.now_ns());
     let scope_seed = runtime
         .project_identity
@@ -248,7 +221,7 @@ pub(super) fn run_protocol_exchange_on_stream(
         &mut stream,
         &EmbeddingProtocolRequest {
             protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-            schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
+            schema_version: PER_USER_EMBEDDING_ENVELOPE_VERSION,
             request_id: request_id.clone(),
             compatibility,
             operation,

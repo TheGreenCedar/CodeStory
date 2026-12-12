@@ -22,6 +22,8 @@ Smaller replies did not translate into lower total token use in a three-task Dja
 
 ### Upgrading from 0.17.7
 
+Full search can take over from an idle 0.17.7 embedding server during an upgrade. Active work keeps its server. For rollback, [save the entire cache](https://github.com/TheGreenCedar/CodeStory/blob/main/docs/users/upgrading.md#cache-upgrade-and-rollback) before upgrading.
+
 On 49 Python and Rust functions with decorators or attributes, `cs read` returned all 49 complete with their annotations. The 0.17.7 `snippet --function-body` command returned 48. Across the 48 both got right, the new replies contained **59.5% fewer bytes** (39,946 vs. 98,587). Every reply in that comparison was shorter.
 
 Both commands received the file and function name in 17 public repository excerpts on Apple Silicon. They include different surrounding context. A purpose-built `awk` script returned all 49 in 35,892 bytes, compared with 40,138 for CodeStory. The upgrade figure measures command output only.

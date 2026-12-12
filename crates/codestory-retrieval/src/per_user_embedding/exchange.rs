@@ -6,9 +6,9 @@ use super::{
     EmbeddingEngineIdentity, EmbeddingEngineLeaseIdentity, EmbeddingExecutableIdentity,
     EmbeddingOperation, EmbeddingProtocolRequest, EmbeddingProtocolResponse, EmbeddingResult,
     EmbeddingServerProtocolSnapshot, EmbeddingServerSnapshot, EmbeddingServerStream,
-    EmbeddingTransportIdentity, EmbeddingVectorTimings, PER_USER_EMBEDDING_MAX_DOCUMENT_COUNT,
-    PER_USER_EMBEDDING_MAX_METADATA_BYTES, PER_USER_EMBEDDING_MAX_PAYLOAD_BYTES,
-    PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION, PER_USER_EMBEDDING_PROTOCOL_V1,
+    EmbeddingTransportIdentity, EmbeddingVectorTimings, PER_USER_EMBEDDING_ENVELOPE_VERSION,
+    PER_USER_EMBEDDING_MAX_DOCUMENT_COUNT, PER_USER_EMBEDDING_MAX_METADATA_BYTES,
+    PER_USER_EMBEDDING_MAX_PAYLOAD_BYTES, PER_USER_EMBEDDING_PROTOCOL_V1,
     PER_USER_EMBEDDING_SERVER_SNAPSHOT_SCHEMA_VERSION, PerUserEmbeddingError,
 };
 use crate::config::SidecarRuntimeConfig;
@@ -160,7 +160,7 @@ pub(super) fn request(
 ) -> EmbeddingProtocolRequest {
     EmbeddingProtocolRequest {
         protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-        schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
+        schema_version: PER_USER_EMBEDDING_ENVELOPE_VERSION,
         request_id: request_id.into(),
         compatibility,
         operation,
@@ -220,7 +220,7 @@ pub(super) fn exchange(
         bail!("embedding_server_response_request_id_mismatch");
     }
     if response.protocol != PER_USER_EMBEDDING_PROTOCOL_V1
-        || response.schema_version != PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION
+        || response.schema_version != PER_USER_EMBEDDING_ENVELOPE_VERSION
     {
         bail!("embedding_server_protocol_mismatch");
     }
@@ -320,7 +320,7 @@ pub(super) fn nested_io_raw_os_error(error: &io::Error) -> Option<i32> {
 
 pub(super) fn response_result(response: EmbeddingProtocolResponse) -> Result<EmbeddingResult> {
     if response.protocol != PER_USER_EMBEDDING_PROTOCOL_V1
-        || response.schema_version != PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION
+        || response.schema_version != PER_USER_EMBEDDING_ENVELOPE_VERSION
     {
         bail!("embedding_server_protocol_mismatch");
     }

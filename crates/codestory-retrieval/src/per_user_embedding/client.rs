@@ -786,10 +786,11 @@ impl PerUserEmbeddingClient {
     ) -> Result<ValidatedEmbeddingConnection> {
         let budgets = self.transport.budgets();
         let mut spawned_at_ns = None;
+        let can_replace = may_spawn && intent == EmbeddingConnectIntent::Activate;
         let mut owner_recovery_started_at_ns = None;
         let mut capacity_retry_started_at_ns = None;
         let mut spawn_attempt = None;
-        let wait_for_convergence = |started_at_ns| -> Result<()> {
+        let convergence_remaining = |started_at_ns| -> Result<Duration> {
             if let Some(control) = control {
                 control.check()?;
             }
@@ -814,6 +815,10 @@ impl PerUserEmbeddingClient {
                 .map(|control| control.remaining(remaining))
                 .transpose()?
                 .unwrap_or(remaining);
+            Ok(remaining)
+        };
+        let wait_for_convergence = |started_at_ns| -> Result<()> {
+            let remaining = convergence_remaining(started_at_ns)?;
             self.transport
                 .clock()
                 .sleep(budgets.retry_after.min(remaining));
@@ -823,23 +828,28 @@ impl PerUserEmbeddingClient {
             if let Some(control) = control {
                 control.check()?;
             }
-            let capacity_remaining = capacity_retry_started_at_ns.map(|started_at_ns| {
-                budgets.connect.saturating_sub(elapsed_since(
-                    self.transport.clock().as_ref(),
-                    started_at_ns,
-                ))
-            });
-            let connect_budget = control
-                .map(|control| control.remaining(capacity_remaining.unwrap_or(budgets.connect)))
-                .transpose()?
-                .unwrap_or_else(|| capacity_remaining.unwrap_or(budgets.connect));
-            match self
+            let recovering =
+                lost_server_instance_id.is_some() || owner_recovery_started_at_ns.is_some();
+            // A handoff gets one budget, including reconnects and any subsequent spawn.
+            let connect_budget = || -> Result<Duration> {
+                let mut remaining = budgets.connect;
+                if let Some(start) = capacity_retry_started_at_ns {
+                    remaining = remaining
+                        .saturating_sub(elapsed_since(self.transport.clock().as_ref(), start));
+                }
+                if let Some(start) = owner_recovery_started_at_ns.or(spawned_at_ns) {
+                    remaining = remaining.min(convergence_remaining(start)?);
+                }
+                control.map_or(Ok(remaining), |control| control.remaining(remaining))
+            };
+            let outcome = self
                 .transport
-                .connect(intent, connect_budget, spawn_attempt.as_ref())
-                .map_err(anyhow::Error::new)?
-            {
+                .connect(intent, connect_budget()?, spawn_attempt.as_ref())
+                .map_err(anyhow::Error::new)?;
+            let remaining = connect_budget()?;
+            match outcome {
                 EmbeddingConnectOutcome::Connected(mut stream) => {
-                    let _deadline = arm_exchange_deadline(self.transport.clock(), connect_budget)?;
+                    let _deadline = arm_exchange_deadline(self.transport.clock(), remaining)?;
                     let transport_identity = stream.transport_identity().clone();
                     let executable = self.transport.executable_identity();
                     let snapshot = match hello(
@@ -851,8 +861,10 @@ impl PerUserEmbeddingClient {
                     ) {
                         Ok(snapshot) => snapshot,
                         Err(error)
-                            if lost_server_instance_id.is_some() && is_server_loss(&error) =>
+                            if (can_replace && is_idle_handoff(&error))
+                                || (recovering && is_server_loss(&error)) =>
                         {
+                            drop(stream);
                             let recovery_started_at_ns = owner_recovery_started_at_ns
                                 .get_or_insert_with(|| self.transport.clock().now_ns());
                             wait_for_convergence(*recovery_started_at_ns)?;
@@ -897,7 +909,7 @@ impl PerUserEmbeddingClient {
                     }
                     return Ok(ValidatedEmbeddingConnection { stream, snapshot });
                 }
-                EmbeddingConnectOutcome::NoOwner if may_spawn && spawned_at_ns.is_none() => {
+                EmbeddingConnectOutcome::NoOwner if can_replace && spawned_at_ns.is_none() => {
                     spawn_attempt = Some(
                         self.transport
                             .spawn_exact_current_exe()
@@ -905,7 +917,7 @@ impl PerUserEmbeddingClient {
                     );
                     spawned_at_ns = Some(self.transport.clock().now_ns());
                 }
-                EmbeddingConnectOutcome::NoOwner if !may_spawn => {
+                EmbeddingConnectOutcome::NoOwner if !can_replace => {
                     // An observe-only caller cannot start the server, but a spawn-capable one will,
                     // so this is a wait rather than a dead end.
                     return Err(PerUserEmbeddingError {
@@ -921,19 +933,20 @@ impl PerUserEmbeddingClient {
                     .into());
                 }
                 EmbeddingConnectOutcome::NoOwner => {
-                    let spawned_at_ns =
-                        spawned_at_ns.expect("an activating retry follows an exact-exe spawn");
-                    wait_for_convergence(spawned_at_ns)?;
+                    let start = owner_recovery_started_at_ns
+                        .or(spawned_at_ns)
+                        .expect("an activating retry follows an exact-exe spawn");
+                    wait_for_convergence(start)?;
                 }
                 EmbeddingConnectOutcome::OwnerUnresponsive(error) => {
-                    if let Some(spawned_at_ns) = spawned_at_ns {
-                        wait_for_convergence(spawned_at_ns)?;
+                    if let Some(start) = owner_recovery_started_at_ns.or(spawned_at_ns) {
+                        wait_for_convergence(start)?;
                         continue;
                     }
                     if lost_server_instance_id.is_some() {
-                        let recovery_started_at_ns = owner_recovery_started_at_ns
-                            .get_or_insert_with(|| self.transport.clock().now_ns());
-                        wait_for_convergence(*recovery_started_at_ns)?;
+                        let start = self.transport.clock().now_ns();
+                        owner_recovery_started_at_ns = Some(start);
+                        wait_for_convergence(start)?;
                         continue;
                     }
                     return Err(PerUserEmbeddingError {
@@ -949,6 +962,15 @@ impl PerUserEmbeddingClient {
             }
         }
     }
+}
+
+// A busy owner also reports after_owner_idle. Only a confirmed drain starts a handoff.
+fn is_idle_handoff(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<PerUserEmbeddingError>()
+        .is_some_and(|e| {
+            e.code == "embedding_server_draining" && e.retry_class == "after_owner_idle"
+        })
 }
 
 fn retryable_handshake_capacity(error: &anyhow::Error) -> Option<u64> {

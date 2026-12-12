@@ -4,8 +4,7 @@ use super::super::{
     EmbeddingCapacityPressureWire, EmbeddingClientBudgets, EmbeddingEngineIdentity,
     EmbeddingProtocolError, EmbeddingProtocolRequest, EmbeddingProtocolResponse,
     EmbeddingRequestClass, EmbeddingResult, EmbeddingServerStream,
-    PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION, PER_USER_EMBEDDING_PROTOCOL_V1, duration_ms,
-    write_frame,
+    PER_USER_EMBEDDING_ENVELOPE_VERSION, PER_USER_EMBEDDING_PROTOCOL_V1, duration_ms, write_frame,
 };
 use anyhow::{Context, Result, bail};
 use codestory_llama_sys::{
@@ -66,7 +65,7 @@ pub(in crate::per_user_embedding) fn validate_protocol_request(
     request: &EmbeddingProtocolRequest,
 ) -> Result<()> {
     if request.protocol != PER_USER_EMBEDDING_PROTOCOL_V1
-        || request.schema_version != PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION
+        || request.schema_version != PER_USER_EMBEDDING_ENVELOPE_VERSION
         || request.request_id.trim().is_empty()
         || request.request_id.len() > 256
     {
@@ -115,7 +114,7 @@ pub(in crate::per_user_embedding) fn success_response(
 ) -> EmbeddingProtocolResponse {
     EmbeddingProtocolResponse {
         protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-        schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
+        schema_version: PER_USER_EMBEDDING_ENVELOPE_VERSION,
         request_id: request_id.into(),
         result: Some(result),
         error: None,
@@ -128,7 +127,7 @@ pub(in crate::per_user_embedding) fn failure_response(
 ) -> EmbeddingProtocolResponse {
     EmbeddingProtocolResponse {
         protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-        schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
+        schema_version: PER_USER_EMBEDDING_ENVELOPE_VERSION,
         request_id: request_id.into(),
         result: None,
         error: Some(error),

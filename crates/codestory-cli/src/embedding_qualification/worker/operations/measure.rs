@@ -29,7 +29,7 @@ use codestory_retrieval::{
     EmbeddingQualificationWorkerMeasurement as WorkerMeasurement,
     EmbeddingQualificationWorkerMeasurementSpan as WorkerMeasurementSpan,
     EmbeddingQualificationWorkerProtocolExchange as WorkerProtocolExchange, EmbeddingResult,
-    EmbeddingServerSnapshot, EmbeddingServerStream, PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
+    EmbeddingServerSnapshot, EmbeddingServerStream, PER_USER_EMBEDDING_ENVELOPE_VERSION,
     PER_USER_EMBEDDING_PROTOCOL_V1, PER_USER_EMBEDDING_SERVER_IDLE_TIMEOUT_MS,
     PerUserEmbeddingClient, SidecarRuntimeConfig,
 };
@@ -389,7 +389,7 @@ pub(in crate::embedding_qualification::worker) fn run_measure_vector_frame(
         &mut stream,
         &EmbeddingProtocolRequest {
             protocol: PER_USER_EMBEDDING_PROTOCOL_V1.into(),
-            schema_version: PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION,
+            schema_version: PER_USER_EMBEDDING_ENVELOPE_VERSION,
             request_id: request_id.clone(),
             compatibility,
             operation,
@@ -758,7 +758,7 @@ fn validate_vector_response(
     hello: &EmbeddingServerSnapshot,
 ) -> Result<EmbeddingEngineIdentity> {
     if response.protocol != PER_USER_EMBEDDING_PROTOCOL_V1
-        || response.schema_version != PER_USER_EMBEDDING_PROTOCOL_SCHEMA_VERSION
+        || response.schema_version != PER_USER_EMBEDDING_ENVELOPE_VERSION
         || response.request_id != request_id
         || response.error.is_some()
     {
