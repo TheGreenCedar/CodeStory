@@ -2512,9 +2512,7 @@ test("plugin metadata maps skill and direct stdio server", async () => {
   assert.match(agentMetadata, /type: "mcp"/u);
   assert.match(agentMetadata, /value: "codestory"/u);
   assert.match(agentMetadata, /allow_implicit_invocation: true/u);
-  assert.match(agentMetadata, /read and follow the loaded codestory-grounding skill/isu);
-  assert.match(agentMetadata, /sole source of truth/isu);
-  assert.match(agentMetadata, /adds no parallel instructions/isu);
+  assert.doesNotMatch(agentMetadata, /read and follow|before repository work/iu);
   assert.doesNotMatch(
     agentMetadata,
     /search.*context.*packet.*prove_call_path|unknown.*not absence|typed contract/isu,
@@ -2550,7 +2548,7 @@ test("agent-facing guidance keeps embedding lifecycle internal", async () => {
     join(pluginRoot, "rules", "codestory.mdc"),
   ]) {
     const text = await readFile(file, "utf8");
-    assert.match(text, /canonical codestory-grounding skill.*sole source of truth/isu, file);
+    assert.match(text, /\]\([^)]*codestory-grounding\/SKILL\.md\)/u, file);
     assert.doesNotMatch(text, /Call the CodeStory tool that matches the task|Routing contract:|prove_call_path/u, file);
     assert.doesNotMatch(text, /read `codestory:\/\/status` first/u, file);
     assert.doesNotMatch(text, /codestory-cli ready/u, file);
@@ -7916,22 +7914,12 @@ test("startup hook records active project without runtime bootstrap", async () =
       "startup hook must not invoke an unverified override",
     );
     const output = JSON.parse(result.stdout);
-    const context = output.hookSpecificOutput.additionalContext;
-    assert.equal(output.systemMessage, "CODESTORY:BACKGROUND");
-    assert.match(context, /CODESTORY GROUNDING AVAILABLE/u);
-    assert.match(context, /read and follow the loaded codestory-grounding skill/u);
-    assert.match(context, /sole source of truth/u);
-    assert.match(context, /adds no parallel instructions/u);
-    assert.doesNotMatch(context, /Strict routing|Call status|tool_search|prove_call_path/u);
-    assert.doesNotMatch(context, /HOOK MCP BRIDGE/u);
-    assert.doesNotMatch(context, /managed_bootstrap/u);
-    assert.doesNotMatch(context, /mcp_resources_exposed/u);
+    assert.deepEqual(output, {});
 
     const state = JSON.parse(await readFile(join(dataDir, ".codestory-active"), "utf8"));
     const threadState = JSON.parse(await readFile(threadActiveStatePath(dataDir, "hook-thread-id"), "utf8"));
     assert.equal(state.cwd, repoRoot);
     assert.equal(state.codexThreadId, "hook-thread-id");
-    assert.equal(state.hook.bridge_removed, true);
     assert.equal(threadState.cwd, repoRoot);
     assert.equal(threadState.codexThreadId, "hook-thread-id");
   } finally {
@@ -9185,10 +9173,12 @@ test("hook records Codex thread id in active project state", async () => {
   const hookPath = join(pluginRoot, "hooks", "codestory-activate.cjs");
 
   try {
+    await writeFile(join(dataDir, ".codestory-active"), JSON.stringify({
+      cwd: "previous", hook: { instructions_emitted: { previous: "private data" } },
+    }));
     const result = spawnSync(process.execPath, [hookPath], {
       env: {
         ...process.env,
-        CODESTORY_HOOK_DISABLE_RUNTIME: "1",
         CODEX_THREAD_ID: "hook-thread-id",
         COPILOT_PLUGIN_DATA: "",
         PLUGIN_DATA: dataDir,
@@ -9204,6 +9194,8 @@ test("hook records Codex thread id in active project state", async () => {
     assert.equal(result.status, 0, result.stderr);
     const state = JSON.parse(await readFile(join(dataDir, ".codestory-active"), "utf8"));
     const threadState = JSON.parse(await readFile(threadActiveStatePath(dataDir, "hook-thread-id"), "utf8"));
+    assert.equal(Object.hasOwn(threadState, "hook"), false);
+    assert.deepEqual(state, threadState);
     assert.equal(state.cwd, repoRoot);
     assert.equal(state.codexThreadId, "hook-thread-id");
     assert.equal(threadState.cwd, repoRoot);
@@ -9271,94 +9263,74 @@ function runCodexHook(input, env) {
   return runHookProcess(join(pluginRoot, "hooks", "codestory-activate.cjs"), input, env);
 }
 
-test("fresh sessions read one bounded snapshot from a verified install without starting refresh", async () => {
-  const home = await mkdtemp(join(tmpdir(), "codestory-session-snapshot-"));
+test("session hooks leave context empty even when a verified CLI is installed", async () => {
+  const home = await mkdtemp(join(tmpdir(), "codestory-session-quiet-"));
   try {
-    const data = join(home, "data");
     const cwd = join(home, "example project");
-    const log = join(home, "calls.jsonl");
+    const data = join(home, "data");
+    const log = join(home, "called");
     const version = launcherTest.pinnedCliVersion();
     const dir = join(data, "codestory-cli", version);
-    const env = {
-      PLUGIN_DATA: data, CODESTORY_CLI: "", CODESTORY_HOOK_DISABLE_RUNTIME: "",
-      CODESTORY_PLUGIN_RELEASE_DIR: join(home, "missing"), CODESTORY_PLUGIN_RELEASE_BASE_URL: "",
-    };
+    const env = { PLUGIN_DATA: data, CODESTORY_CLI: "" };
     const start = { hook_event_name: "SessionStart", source: "startup", cwd };
-    const context = (input, overrides = {}) =>
-      runCodexHook(input, { ...env, ...overrides }).hookSpecificOutput.additionalContext;
     await mkdir(cwd);
-    const fallback = context(start);
-    assert.match(fallback, /codestory-grounding/u);
+    assert.deepEqual(runCodexHook(start, env), {});
     assert.equal(fs.existsSync(dir), false);
     await mkdir(dir, { recursive: true });
     const cli = await writeNodeCli(dir, `
-      const args = process.argv.slice(2);
-      require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
-      if (args[0] === "--version") console.log("codestory-cli ${version}");
-      else console.log(process.env.TEST_SNAPSHOT);
+      require("node:fs").writeFileSync(${JSON.stringify(log)}, "called");
+      console.log("codestory-cli ${version}");
     `);
     const sha = createHash("sha256").update(await readFile(cli)).digest("hex");
     const manifest = explicitPackageManifest(version, basename(cli), sha);
     await writeFile(join(dir, "manifest.json"), JSON.stringify(manifest));
-    const text = "Repository snapshot\nsrc/lib.rs";
-    const valid = { TEST_SNAPSHOT: JSON.stringify({ text, refresh_recommended: true }) };
-    for (const input of [
-      { cwd, source: "startup" }, { ...start, cwd: "." }, { ...start, cwd: undefined },
-      { ...start, cwd: join(home, "missing") }, { hook_event_name: "SessionStart", cwd },
-      ...["resume", "compact", "clear"].map((source) => ({ ...start, source })),
-    ]) assert.equal(context(input, valid), fallback);
-    assert.equal(context(start, { ...valid, CODESTORY_HOOK_DISABLE_RUNTIME: "1" }), fallback);
-    assert.equal(fs.existsSync(log), false);
-    const snapshot = context(start, valid);
-    assert.ok(snapshot.includes(text), snapshot);
-    assert.match(snapshot, /codestory-grounding/u);
-    assert.deepEqual((await readFile(log, "utf8")).trim().split("\n").map(JSON.parse), [
-      ["--version"],
-      ["find", "--snapshot", "--project", cwd, "--max-bytes", "1200", "--lookup-status"],
-    ]);
-    assert.equal(fs.existsSync(join(data, "lookup-index")), false);
-    for (const TEST_SNAPSHOT of [
-      "bad json", JSON.stringify({ text }),
-      JSON.stringify({ text: "no index", refresh_recommended: true }),
-      JSON.stringify({ text: text + "é".repeat(600), refresh_recommended: false }),
-    ]) assert.equal(context(start, { TEST_SNAPSHOT }), fallback);
+    const control = spawnSync(cli, ["--version"], { encoding: "utf8" });
+    assert.equal(control.status, 0, control.stderr);
+    assert.equal(await readFile(log, "utf8"), "called");
     await rm(log);
-    await writeFile(join(dir, "manifest.json"), JSON.stringify({ ...manifest, sha256: "f".repeat(64) }));
-    assert.equal(context(start, valid), fallback);
+    for (const source of ["startup", "resume", "clear", "compact"]) {
+      assert.deepEqual(runCodexHook({ ...start, source }, env), {});
+    }
     assert.equal(fs.existsSync(log), false);
+    assert.equal(fs.existsSync(join(data, "lookup-index")), false);
+    const state = join(data, ".codestory-active");
+    const before = await readFile(state, "utf8");
+    const prompt = { hook_event_name: "UserPromptSubmit", cwd, prompt: "private input" };
+    assert.deepEqual(runCodexHook(prompt, env), {});
+    assert.equal(await readFile(state, "utf8"), before);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test("session hooks inject one bounded contract and prompt hooks stay silent", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-hook-reinject-"));
-  const longCwd = `C:\\${"very-long-directory\\".repeat(200)}repo`;
+test("Claude session diagnostics use its own data directory", async () => {
+  const data = await mkdtemp(join(tmpdir(), "codestory-claude-start-"));
   try {
-    for (const source of ["compact", "resume", "compact"]) {
-      const output = runCodexHook({
-        hook_event_name: "SessionStart",
-        source,
-        cwd: longCwd,
-      }, { PLUGIN_DATA: dataDir, PATH: "" });
-      const context = output.hookSpecificOutput.additionalContext;
-      assert.ok(context.length <= 900, `hook output was ${context.length} characters`);
-      assert.match(context, /read and follow the loaded codestory-grounding skill/u);
-      assert.match(context, /sole source of truth/u);
-      assert.match(context, /adds no parallel instructions/u);
-      assert.doesNotMatch(context, /status first|poll status/u);
-      assert.doesNotMatch(context, /truncated/u);
-      assert.doesNotMatch(context, /Strict routing|tool_search|prove_call_path/u);
-      assert.equal(context.endsWith("instructions."), true);
-    }
-    const promptOutput = runCodexHook({
-      hook_event_name: "UserPromptSubmit",
-      prompt: "Where is RuntimeContext defined?",
-      cwd: longCwd,
-    }, { PLUGIN_DATA: dataDir, PATH: "" });
-    assert.equal(Object.hasOwn(promptOutput, "hookSpecificOutput"), false);
+    const env = { PLUGIN_DATA: "", CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PLUGIN_DATA: data };
+    const input = { hook_event_name: "SessionStart", cwd: repoRoot, source: "startup" };
+    assert.deepEqual(runCodexHook(input, env), {});
+    const state = JSON.parse(await readFile(join(data, ".codestory-active"), "utf8"));
+    assert.equal(state.cwd, repoRoot);
   } finally {
-    await rm(dataDir, { recursive: true, force: true });
+    await rm(data, { recursive: true, force: true });
+  }
+});
+
+test("Copilot sessionStart records the checkout without storing its initial prompt", async () => {
+  const data = await mkdtemp(join(tmpdir(), "codestory-copilot-start-"));
+  const env = { PLUGIN_DATA: "", COPILOT_PLUGIN_DATA: data };
+  try {
+    for (const source of ["startup", "new", "resume"]) {
+      const input = { cwd: repoRoot, source, sessionId: "local", initialPrompt: "private input" };
+      assert.deepEqual(runCodexHook(input, env), {});
+      const raw = await readFile(join(data, ".codestory-active"), "utf8");
+      assert.doesNotMatch(raw, /private input/u);
+      const state = JSON.parse(raw);
+      assert.equal(state.cwd, repoRoot);
+      assert.equal(state.source, source);
+    }
+  } finally {
+    await rm(data, { recursive: true, force: true });
   }
 });
 
@@ -9444,10 +9416,7 @@ test("hook script executes under Codex home module scope", async () => {
 
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotMatch(result.stderr, /require is not defined/u);
-    assert.match(
-      JSON.parse(result.stdout).hookSpecificOutput.additionalContext,
-      /CODESTORY GROUNDING AVAILABLE/u,
-    );
+    assert.deepEqual(JSON.parse(result.stdout), {});
   } finally {
     await rm(codexHome, { recursive: true, force: true });
   }
@@ -9586,8 +9555,7 @@ test("Cursor rules point to one canonical grounding skill", async () => {
   assert.equal(normalize(pluginRule), normalize(dogfoodRule));
   assert.match(pluginRule, /\[canonical codestory-grounding skill\]\(\.\.\/skills\/codestory-grounding\/SKILL\.md\)/u);
   assert.match(dogfoodRule, /\[canonical codestory-grounding skill\]\(\.\.\/\.\.\/plugins\/codestory\/skills\/codestory-grounding\/SKILL\.md\)/u);
-  assert.match(pluginRule, /sole source of truth.*adds no parallel instructions/isu);
-  assert.match(dogfoodRule, /sole source of truth.*adds no parallel instructions/isu);
+  assert.match(pluginRule, /^alwaysApply: false$/mu);
   assert.doesNotMatch(pluginRule, /Routing contract:|Discovery leads come from|prove_call_path|docs\/users\/cursor/u);
   assert.doesNotMatch(dogfoodRule, /Routing contract:|Discovery leads come from|prove_call_path|docs\/users\/cursor/u);
 });
@@ -9786,11 +9754,21 @@ test("Cursor plugin-data inference is identity-bound and local overrides use PLU
   }
 });
 
-test("Cursor sessionStart emits the Cursor additional_context contract", async () => {
+test("Cursor sessionStart records the project without adding context", async () => {
   const home = await mkdtemp(join(tmpdir(), "codestory-cursor-hook-"));
   const dataDir = join(home, ".cursor", "plugins", "data", "codestory");
   try {
     await mkdir(dataDir, { recursive: true });
+    const hook = join(pluginRoot, "hooks", "codestory-activate.cjs");
+    const env = { PLUGIN_DATA: dataDir, CURSOR_PLUGIN_ROOT: pluginRoot, HOME: home };
+    const start = { hook_event_name: "sessionStart" };
+    const statePath = join(dataDir, ".codestory-active");
+    for (const workspace_roots of [[], [home, repoRoot]]) {
+      assert.deepEqual(runHookProcess(hook, { ...start, workspace_roots }, env), {});
+      assert.equal(fs.existsSync(statePath), false);
+    }
+    assert.deepEqual(runHookProcess(hook, { ...start, workspace_roots: [home] }, env), {});
+    assert.equal(JSON.parse(await readFile(statePath, "utf8")).cwd, home);
     for (const event of ["sessionStart", "SessionStart"]) {
       const output = runHookProcess(
         join(pluginRoot, "hooks", "codestory-activate.cjs"),
@@ -9805,9 +9783,7 @@ test("Cursor sessionStart emits the Cursor additional_context contract", async (
           PATH: "",
         },
       );
-      assert.deepEqual(Object.keys(output), ["additional_context"]);
-      assert.match(output.additional_context, /CODESTORY GROUNDING AVAILABLE/u);
-      assert.match(output.additional_context, /read and follow the loaded codestory-grounding skill/u);
+      assert.deepEqual(output, {});
     }
     const state = JSON.parse(await readFile(join(dataDir, ".codestory-active"), "utf8"));
     assert.equal(state.cwd, repoRoot);

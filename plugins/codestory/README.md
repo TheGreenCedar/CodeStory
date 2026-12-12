@@ -1,9 +1,7 @@
 # CodeStory agent plugin
 
-The plugin connects agent hosts to the native CodeStory CLI. It contains no
-indexing or retrieval implementation of its own: hooks teach routing, the MCP
-adapter selects a verified CLI, and every live tool request names its repository
-explicitly.
+The plugin connects agent hosts to the native CodeStory CLI. The MCP
+adapter selects a verified CLI. Every live tool request names its repository.
 
 ## Host surfaces
 
@@ -30,16 +28,15 @@ live on the host pages in the table above.
 - `scripts/cursor-mcp-resolve.cjs` locates that launcher for Cursor when the host substitutes the open project for `${PLUGIN_ROOT}`, then runs it as the Node main module.
 - `plugin.json`, `skills/`, and `mcp.json` are the portable plugin core.
 - `hooks/` records bounded lifecycle state for hosts that support hooks.
-- `rules/codestory.mdc` is Cursor's always-on grounding rule.
+- `rules/codestory.mdc` is Cursor's task-specific skill pointer.
 - `skills/codestory-grounding/` defines the canonical direct-tool and evidence
   contract.
 - host manifests and rules point those pieces at Codex, Cursor, Claude Code,
   and Copilot.
 
-Hooks do not inject source claims or route a request through an ambient active
-project. They tell the agent to use the live MCP tool with an absolute `project`
-root. If MCP is unavailable, the agent reports the gap and uses ordinary source
-inspection.
+Session hooks record the checkout for diagnostics. They leave agent context
+empty. The agent can request a repository map with `cs find --snapshot`.
+MCP requests select the project by absolute path.
 
 ## Runtime handoff
 

@@ -18,7 +18,7 @@ plugin path, the first call downloads the matching runtime when needed. See
 | [Claude Code](claude-code.md) | `codestory-cli setup claude-code` | Lookup note in standing instructions |
 | OpenCode | `codestory-cli setup opencode` | Lookup note in its configuration directory or the repository with `--repo` |
 | Antigravity | `codestory-cli setup antigravity` | Lookup note in `~/.gemini/GEMINI.md` or the repository with `--repo` |
-| [Copilot CLI](copilot.md#copilot-cli) | Install hooks and configure MCP | Session instructions; preparation after MCP connects |
+| [Copilot CLI](copilot.md#copilot-cli) | Install hooks and configure MCP | Local session diagnostics and MCP lookups |
 | [Copilot editor](copilot.md#copilot-editor) | Add repository instructions and optionally MCP | CodeStory evidence only when MCP is connected |
 
 ## Capability matrix

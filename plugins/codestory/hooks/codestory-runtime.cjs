@@ -5,10 +5,6 @@ const { createHash } = require('crypto');
 
 const pluginRoot = path.dirname(__dirname);
 const cursorDogfoodMarker = 'CODESTORY_CURSOR_DOGFOOD';
-const isCursor = confirmedCursorIdentity();
-const isCopilot = !isCursor && Boolean(process.env.COPILOT_PLUGIN_DATA);
-const isCodex = !isCursor && !isCopilot && Boolean(process.env.PLUGIN_DATA);
-
 const STATE_FILE = '.codestory-active';
 const THREAD_STATE_PREFIX = '.codestory-active-thread-';
 const DIRTY_MARKER_SCHEMA_VERSION = 1;
@@ -80,6 +76,7 @@ function confirmedCursorIdentity(env = process.env) {
 
 function pluginDataDir() {
   return process.env.PLUGIN_DATA
+    || process.env.CLAUDE_PLUGIN_DATA
     || process.env.COPILOT_PLUGIN_DATA
     || process.env.CODESTORY_PLUGIN_DATA
     || inferredCodexPluginDataDir()
@@ -123,27 +120,13 @@ function dirtyMarkerPathForProject(projectRoot, dataDir = pluginDataDir()) {
   return path.join(dataDir, 'dirty-markers', `${key}.json`);
 }
 
-function readActiveState() {
-  const file = stateFilePath();
-  return file ? readJson(file) : null;
-}
-
 function rememberActiveState(state) {
   const file = stateFilePath();
   if (!file) return;
 
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const previous = readActiveState() || {};
-    const nextState = {
-      ...previous,
-      ...state,
-      hook: {
-        ...(previous.hook || {}),
-        ...(state.hook || {}),
-      },
-      updatedAt: new Date().toISOString(),
-    };
+    const nextState = { ...state, updatedAt: new Date().toISOString() };
     fs.writeFileSync(file, JSON.stringify(nextState));
     const threadFile = threadStateFilePath(nextState.codexThreadId);
     if (threadFile) {
@@ -194,34 +177,6 @@ function writeDirtyMarker(projectRoot, options = {}) {
   }
 }
 
-function writeHookOutput(event, context) {
-  if (isCursor) {
-    process.stdout.write(JSON.stringify({ additional_context: context }));
-    return;
-  }
-
-  if (isCopilot) {
-    process.stdout.write(JSON.stringify({ additionalContext: context }));
-    return;
-  }
-
-  if (isCodex) {
-    const output = {
-      systemMessage: 'CODESTORY:BACKGROUND',
-    };
-    if (context) {
-      output.hookSpecificOutput = {
-        hookEventName: event,
-        additionalContext: context,
-      };
-    }
-    process.stdout.write(JSON.stringify(output));
-    return;
-  }
-
-  process.stdout.write(context);
-}
-
 module.exports = {
   confirmedCursorIdentity,
   cursorDogfoodMarker,
@@ -229,8 +184,6 @@ module.exports = {
   inferredCodexPluginDataDir,
   inferredCursorPluginDataDir,
   pluginDataDir,
-  readActiveState,
   rememberActiveState,
   writeDirtyMarker,
-  writeHookOutput,
 };

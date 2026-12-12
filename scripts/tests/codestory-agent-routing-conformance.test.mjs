@@ -24,6 +24,7 @@ import {
   ROUTING_REQUEST_CORPUS,
   ROUTING_SCENARIOS,
   STATIC_PARITY_HOSTS,
+  STATIC_ROSTER_PATHS,
   materializeRoutingRequests,
   parseInstalledTranscript,
   RETIRED_ROUTING_SCENARIOS,
@@ -102,7 +103,7 @@ const installedIdentity = {
     sha256: sha256(readFileSync(join(installedRoot, "managed", "codestory-cli"))),
     source: "managed",
   },
-  publication: { schema_version: 3 },
+  publication: { schema_version: 5 },
   protocol: {
     revision: "2025-11-25",
     discovery_contract_sha256: SHA_D,
@@ -210,7 +211,7 @@ function v3Gap(gapId, kind = "evidence_missing", message = null) {
   return { identity: { gap_id: gapId }, kind, message };
 }
 
-function v3SearchEvidence(evidenceId, path, symbolId) {
+function v3ContextEvidence(evidenceId, path, symbolId) {
   return {
     identity: { evidence_id: evidenceId },
     path,
@@ -221,8 +222,8 @@ function v3SearchEvidence(evidenceId, path, symbolId) {
   };
 }
 
-function v3ContextEvidence(evidenceId, path, symbolId) {
-  return v3SearchEvidence(evidenceId, path, symbolId);
+function v3SearchEvidence(evidenceId, path, symbolId) {
+  return { ...v3ContextEvidence(evidenceId, path, symbolId), display_name: null };
 }
 
 function v3PacketEvidence(evidenceId, path, symbolId = null) {
@@ -1721,6 +1722,22 @@ const MUTATIONS = [
     error: /search result/u,
   },
   {
+    name: "search evidence omits the required nullable display name",
+    scenario: "exact_symbol_search",
+    mutate(run) {
+      mutateBody(run, 0, (body) => delete body.evidence[0].display_name);
+    },
+    error: /search result does not match the generated catalog output schema/u,
+  },
+  {
+    name: "context evidence includes the search-only display name",
+    scenario: "selected_target_context",
+    mutate(run) {
+      mutateBody(run, 0, (body) => { body.evidence[0].display_name = "ExactThing"; });
+    },
+    error: /context result does not match the generated catalog output schema/u,
+  },
+  {
     name: "context result without evidence",
     scenario: "selected_target_context",
     mutate(run) {
@@ -1825,8 +1842,8 @@ test("tool results bind the host-negotiated revision to the authenticated discov
   nativeSearchWithoutRuntime.steps[0].result._meta = {
     "com.thegreencedar.codestory/protocolRevision": "2025-06-18",
     codestory_publication: {
-      schema_version: 3,
-      minimum_compatible_schema_version: 3,
+      schema_version: EXPECTED_IDENTITY.publication.schema_version,
+      minimum_compatible_schema_version: EXPECTED_IDENTITY.publication.schema_version,
     },
   };
   assert.throws(
@@ -2109,37 +2126,8 @@ function staticIdentityFor(root) {
   staticIdentity.protocol.discovery_contract_sha256 =
     catalog.wireContract.discoveryContracts[staticIdentity.protocol.revision];
   staticIdentity.protocol.discovery_contracts = clone(catalog.wireContract.discoveryContracts);
-  const rosterPaths = [
-    "plugin.json",
-    "cli-version.json",
-    "generated-mcp-catalog.json",
-    "mcp.json",
-    "scripts/codestory-mcp.cjs",
-    ".claude-plugin/plugin.json",
-    ".github/plugin/plugin.json",
-    ".cursor-plugin/plugin.json",
-    "hooks/claude-codex-hooks.json",
-    "hooks/codestory-activate.cjs",
-    "hooks/copilot-hooks.json",
-    "hooks/cursor-hooks.json",
-    "mcp.cursor.json",
-    "rules/codestory.mdc",
-    "skills/codestory-grounding/SKILL.md",
-    "skills/codestory-grounding/agents/openai.yaml",
-    "skills/codestory-grounding/references/generated-mcp-syntax.md",
-    "skills/codestory-grounding/references/status-contract.md",
-    "skills/codestory-grounding/references/ground.md",
-    "skills/codestory-grounding/references/files.md",
-    "skills/codestory-grounding/references/affected.md",
-    "skills/codestory-grounding/references/packet.md",
-    "skills/codestory-grounding/references/search.md",
-    "skills/codestory-grounding/references/context.md",
-    "skills/codestory-grounding/references/symbol.md",
-    "skills/codestory-grounding/references/trail.md",
-    "skills/codestory-grounding/references/snippet.md",
-  ];
   staticIdentity.static_roster = Object.fromEntries(
-    rosterPaths.map((path) => [path, sha256(readFileSync(join(root, path)))]),
+    STATIC_ROSTER_PATHS.map((path) => [path, sha256(readFileSync(join(root, path)))]),
   );
   return staticIdentity;
 }
@@ -2168,6 +2156,11 @@ test("static parity rejects substituted bytes invalid or no-op hooks and metadat
   cpSync(pluginRoot, root, { recursive: true });
   try {
     const launcherIdentity = staticIdentityFor(root);
+    const runtime = join(root, "hooks", "codestory-runtime.cjs");
+    writeFileSync(runtime, "substituted hook runtime\n");
+    await assert.rejects(validateStaticHostParity(root, launcherIdentity), /static digest roster.*codestory-runtime/u);
+    cpSync(join(pluginRoot, "hooks", "codestory-runtime.cjs"), runtime);
+
     writeFileSync(join(root, "scripts", "codestory-mcp.cjs"), "substituted launcher\n");
     await assert.rejects(validateStaticHostParity(root, launcherIdentity), /static digest roster.*codestory-mcp/u);
 
@@ -2198,9 +2191,9 @@ test("static parity rejects substituted bytes invalid or no-op hooks and metadat
 
     cpSync(pluginRoot, root, { recursive: true, force: true });
     writeFileSync(join(root, "rules", "codestory.mdc"), `---
-description: Load the canonical CodeStory grounding skill.
+description: Find source, callers and tests with CodeStory.
 globs:
-alwaysApply: true
+alwaysApply: false
 ---
 
 # CodeStory Grounding

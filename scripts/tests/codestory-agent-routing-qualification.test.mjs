@@ -8,7 +8,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { ROUTING_SCENARIOS } from "../codestory-agent-routing-conformance.mjs";
+import { ROUTING_SCENARIOS, STATIC_ROSTER_PATHS } from "../codestory-agent-routing-conformance.mjs";
 import {
   buildRoutingHostCommand,
   buildCodexPluginInstallCommand,
@@ -304,7 +304,7 @@ test("qualification static roster authenticates every linked routing reference",
     "generated-mcp-syntax.md", "status-contract.md", "ground.md", "files.md", "affected.md",
     "packet.md", "search.md", "context.md", "symbol.md", "trail.md", "snippet.md",
   ]) {
-    assert.equal(source.includes(`skills/codestory-grounding/references/${reference}`), true);
+    assert.equal(STATIC_ROSTER_PATHS.includes(`skills/codestory-grounding/references/${reference}`), true);
   }
 });
 
@@ -330,7 +330,8 @@ async function sourceCandidateFixture(root, { liveIdentity = {} } = {}) {
   const sourceTree = spawnSync("git", ["-C", sourceRoot, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).stdout.trim();
   const observed = {
     version: liveIdentity.version ?? packageVersion,
-    schema: liveIdentity.schema ?? 3,
+    schema: liveIdentity.schema ?? catalog.wireContract.publicationStampSchemaVersion,
+    minimum: liveIdentity.minimum ?? catalog.wireContract.minimumCompatiblePublicationStampSchemaVersion,
     protocol: liveIdentity.protocol ?? revision,
     discoveryContracts: {
       ...catalog.wireContract.discoveryContracts,
@@ -354,7 +355,10 @@ process.stdin.on("end", () => {
         serverInfo: { name: "codestory", version: ${JSON.stringify(observed.version)} },
         capabilities: {},
         _meta: {
-          codestory_publication: { schema_version: ${JSON.stringify(observed.schema)} },
+          codestory_publication: {
+            schema_version: ${JSON.stringify(observed.schema)},
+            minimum_compatible_schema_version: ${JSON.stringify(observed.minimum)},
+          },
           codestory_protocol: {
             negotiated,
             preferred: ${JSON.stringify(observed.protocol)},
@@ -391,12 +395,13 @@ process.stdin.on("end", () => {
   };
 }
 
-test("source candidate authentication builds and binds clean source, archived plugin bytes, owned CLI bytes, and live v3 identity", async () => {
+test("source candidate authentication builds and binds clean source, archived plugin bytes, owned CLI bytes, and live publication stamp v5", async () => {
   const root = await mkdtemp(join(tmpdir(), "codestory-routing-source-candidate-"));
   try {
     const fixture = await sourceCandidateFixture(root);
     const accepted = await authenticateSourceCandidateInstallation(fixture);
-    assert.equal(accepted.expectedIdentity.publication.schema_version, 3);
+    assert.equal(accepted.expectedIdentity.publication.schema_version, 5);
+    assert.equal(accepted.publicIdentity.schema_version, 5);
     assert.equal(accepted.expectedIdentity.cli.sha256, fixture.cliSha256);
     assert.equal(accepted.publicIdentity.source_commit, fixture.sourceCommit);
     assert.equal(accepted.publicIdentity.source_tree, fixture.sourceTree);
@@ -488,6 +493,8 @@ test("source candidate authentication rejects the full input-identity mismatch c
 
     for (const [name, liveIdentity, pattern] of [
       ["schema", { schema: 2 }, /live schema/u],
+      ["projection-schema", { schema: 3 }, /live schema/u],
+      ["minimum-schema", { minimum: 3 }, /live schema/u],
       ["protocol", { protocol: "2025-06-18" }, /live 2024-11-05 protocol/u],
       ["discovery", { discovery: "e".repeat(64) }, /live 2025-11-25 discovery identity/u],
       ["june-discovery", { discoveryContracts: { "2025-06-18": "e".repeat(64) } }, /live 2025-06-18 discovery identity/u],

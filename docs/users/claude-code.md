@@ -2,8 +2,8 @@
 
 The Claude Code plugin supplies a session hook and the CodeStory grounding
 contract. Configure MCP separately unless your plugin setup already wires the
-shipped adapter. Hooks record repository state and teach routing; MCP supplies
-the repository evidence.
+shipped adapter. The hook records local session diagnostics. The agent can
+request source through MCP or the CLI.
 
 ## Set up shell lookups
 
@@ -88,7 +88,7 @@ Shared first-use behavior: [User guide](README.md#first-use).
 
 | Symptom | Action |
 | --- | --- |
-| Plugin hook is silent | Confirm `node` is on `PATH` and `CLAUDE_PLUGIN_ROOT` resolves to the plugin directory |
+| Session diagnostics are missing | Confirm `node` is on `PATH` and `CLAUDE_PLUGIN_ROOT` resolves to the plugin directory |
 | No CodeStory tools | Add or repair the MCP configuration; the hook does not start MCP by itself |
 | First tool is preparing | Retry the same tool after its returned delay |
 | Installed changes do not appear | Reinstall the cached plugin and start a fresh session |

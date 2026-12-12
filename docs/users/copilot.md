@@ -1,9 +1,7 @@
 # GitHub Copilot
 
-CodeStory has two Copilot adapters: session hooks for Copilot CLI and repository
-instructions for editor chat. Neither adapter auto-starts MCP. Hooks and
-instructions teach the agent when to use CodeStory; only a connected MCP server
-or an explicit CLI command can produce CodeStory evidence.
+Copilot CLI uses a session hook for local diagnostics. Editor chat uses
+repository instructions. Connect MCP or run the CLI to look up code.
 
 ## Copilot CLI
 
@@ -52,10 +50,6 @@ If the host does not expand `${PLUGIN_ROOT}`, set `cwd` to the directory
 `copilot plugin list` reports for **codestory**, and keep `args` as
 `./scripts/codestory-mcp.cjs`. Use a persistent per-user data directory outside
 the repository you are grounding.
-
-The session hook is useful without MCP because it preserves the grounding
-contract, but it cannot query the CodeStory index. Without MCP, the agent should
-say CodeStory is unavailable and inspect source normally.
 
 ### Verify the install
 

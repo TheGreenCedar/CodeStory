@@ -1,11 +1,7 @@
 ---
-description: Load the canonical CodeStory grounding skill.
+description: Find source, callers and tests with CodeStory.
 globs:
-alwaysApply: true
+alwaysApply: false
 ---
 
-# CodeStory Grounding
-
-Read and follow the [canonical codestory-grounding skill](../../plugins/codestory/skills/codestory-grounding/SKILL.md)
-before repository work. It is the sole source of truth for CodeStory tool routing
-and evidence boundaries. This rule adds no parallel instructions.
+For CodeStory lookups, use the [canonical codestory-grounding skill](../../plugins/codestory/skills/codestory-grounding/SKILL.md).

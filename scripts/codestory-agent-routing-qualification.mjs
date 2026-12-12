@@ -21,6 +21,9 @@ import { fileURLToPath } from "node:url";
 
 import {
   MCP_PROTOCOL_REVISIONS,
+  STATIC_ROSTER_PATHS,
+  PUBLICATION_STAMP_SCHEMA_VERSION,
+  MINIMUM_STAMP_SCHEMA_VERSION,
   ROUTING_PACKET_QUESTIONS,
   ROUTING_SCENARIOS,
   requireSupportedRoutingScenario,
@@ -57,35 +60,6 @@ const PINNED_CODEX_CONFIG = Object.freeze([
   'model_verbosity="low"',
   'features.remote_plugin=false',
 ]);
-const STATIC_ROSTER_PATHS = [
-  "plugin.json",
-  "cli-version.json",
-  "generated-mcp-catalog.json",
-  "mcp.json",
-  "scripts/codestory-mcp.cjs",
-  ".claude-plugin/plugin.json",
-  ".github/plugin/plugin.json",
-  ".cursor-plugin/plugin.json",
-  "hooks/claude-codex-hooks.json",
-  "hooks/codestory-activate.cjs",
-  "hooks/copilot-hooks.json",
-  "hooks/cursor-hooks.json",
-  "mcp.cursor.json",
-  "rules/codestory.mdc",
-  "skills/codestory-grounding/SKILL.md",
-  "skills/codestory-grounding/agents/openai.yaml",
-  "skills/codestory-grounding/references/generated-mcp-syntax.md",
-  "skills/codestory-grounding/references/status-contract.md",
-  "skills/codestory-grounding/references/ground.md",
-  "skills/codestory-grounding/references/files.md",
-  "skills/codestory-grounding/references/affected.md",
-  "skills/codestory-grounding/references/packet.md",
-  "skills/codestory-grounding/references/search.md",
-  "skills/codestory-grounding/references/context.md",
-  "skills/codestory-grounding/references/symbol.md",
-  "skills/codestory-grounding/references/trail.md",
-  "skills/codestory-grounding/references/snippet.md",
-];
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 class QualificationError extends Error {
@@ -666,8 +640,10 @@ async function probeSourceCandidateCli({ cli, packageVersion, protocolRevision, 
     if (result.serverInfo?.version !== packageVersion || result.version !== packageVersion) {
       fail("source candidate live version does not match the archived plugin and CLI pin");
     }
-    if (result._meta?.codestory_publication?.schema_version !== 3) {
-      fail("source candidate live schema must be 3");
+    const stamp = result._meta?.codestory_publication;
+    if (stamp?.schema_version !== PUBLICATION_STAMP_SCHEMA_VERSION
+        || stamp.minimum_compatible_schema_version !== MINIMUM_STAMP_SCHEMA_VERSION) {
+      fail(`source candidate live schema must match publication stamp v${PUBLICATION_STAMP_SCHEMA_VERSION}`);
     }
     if (result.protocolVersion !== revision
         || result._meta?.codestory_protocol?.negotiated !== revision
@@ -761,8 +737,8 @@ export async function authenticateSourceCandidateInstallation({
   const discoveryContractSha256 = discoveryContracts?.[protocolRevision];
   if (pluginManifest.name !== "codestory" || typeof packageVersion !== "string" || !packageVersion
       || cliVersion.cli_version !== packageVersion
-      || catalog.wireContract?.publicationStampSchemaVersion !== 3
-      || catalog.wireContract?.minimumCompatiblePublicationStampSchemaVersion !== 3
+      || catalog.wireContract?.publicationStampSchemaVersion !== PUBLICATION_STAMP_SCHEMA_VERSION
+      || catalog.wireContract?.minimumCompatiblePublicationStampSchemaVersion !== MINIMUM_STAMP_SCHEMA_VERSION
       || protocolRevision !== "2025-11-25"
       || !plainObject(discoveryContracts)
       || JSON.stringify(Object.keys(discoveryContracts).sort())
@@ -772,7 +748,7 @@ export async function authenticateSourceCandidateInstallation({
       || !plainObject(catalog.revisionProfiles)
       || JSON.stringify(Object.keys(catalog.revisionProfiles).sort())
         !== JSON.stringify([...MCP_PROTOCOL_REVISIONS].sort())) {
-    fail("candidate archived plugin/catalog identity is not the required v3 preferred profile");
+    fail("candidate archived plugin/catalog identity does not match the required publication stamp and preferred profile");
   }
   for (const revision of MCP_PROTOCOL_REVISIONS) {
     requiredDigest(discoveryContracts[revision], `candidate archived catalog ${revision} discovery digest`);
@@ -872,7 +848,7 @@ export async function authenticateSourceCandidateInstallation({
       sha256: await digestFile(installedCli),
       source: "managed",
     },
-    publication: { schema_version: 3 },
+    publication: { schema_version: PUBLICATION_STAMP_SCHEMA_VERSION },
     protocol: {
       revision: protocolRevision,
       discovery_contract_sha256: discoveryContractSha256,
@@ -902,7 +878,7 @@ export async function authenticateSourceCandidateInstallation({
       cli_sha256: identity.cli.sha256,
       source_commit: sourceHead,
       source_tree: sourceTree,
-      schema_version: 3,
+      schema_version: PUBLICATION_STAMP_SCHEMA_VERSION,
       protocol_revision: protocolRevision,
       discovery_contract_sha256: discoveryContractSha256,
       discovery_contracts: discoveryContracts,

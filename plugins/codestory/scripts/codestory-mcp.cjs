@@ -18,6 +18,14 @@ const {
   validateDevCliReceipt,
 } = require('./codestory-dev-cli-contract.cjs');
 
+const {
+  confirmedCursorIdentity,
+  cursorDogfoodMarker,
+  inferredCodexPluginDataDir,
+  inferredCursorPluginDataDir,
+  pluginDataDir,
+} = require('../hooks/codestory-runtime.cjs');
+
 const pluginRoot = path.dirname(__dirname);
 const launchCwd = workerData?.codestoryLaunchCwd || process.cwd();
 const mcpToolSurface = process.env.CODESTORY_MCP_TOOL_SURFACE || 'named';
@@ -268,82 +276,6 @@ function bindArchiveToReleaseManifest(entry, observed, warnings) {
 function pluginCacheVersion() {
   const parent = path.basename(path.dirname(pluginRoot)).toLowerCase();
   return parent === 'codestory' ? path.basename(pluginRoot) : null;
-}
-
-function inferredCodexPluginDataDir(root = pluginRoot) {
-  const parts = path.resolve(root).split(/[\\/]+/u);
-  for (let index = 0; index <= parts.length - 6; index += 1) {
-    if (
-      parts[index].toLowerCase() !== '.codex' ||
-      parts[index + 1] !== 'plugins' ||
-      parts[index + 2] !== 'cache' ||
-      parts[index + 4] !== 'codestory'
-    ) {
-      continue;
-    }
-    const codexRoot = parts.slice(0, index + 1).join(path.sep);
-    const dataDir = path.join(codexRoot, 'plugins', 'data', `codestory-${parts[index + 3]}`);
-    if (usablePluginDataDir(dataDir)) return dataDir;
-  }
-  return null;
-}
-
-function inferredCursorPluginDataDir(
-  root = pluginRoot,
-  home = process.env.HOME || process.env.USERPROFILE || os.homedir(),
-  options = {},
-) {
-  const parts = path.resolve(root).split(/[\\/]+/u);
-  for (let index = 0; index <= parts.length - 5; index += 1) {
-    if (
-      parts[index].toLowerCase() !== '.cursor' ||
-      parts[index + 1] !== 'plugins' ||
-      parts[index + 2] !== 'cache'
-    ) {
-      continue;
-    }
-    const packageIndex = parts.findIndex(
-      (part, candidateIndex) => candidateIndex >= index + 3 && part.toLowerCase() === 'codestory',
-    );
-    if (packageIndex === -1 || packageIndex === parts.length - 1) continue;
-    const cursorRoot = parts.slice(0, index + 1).join(path.sep);
-    const dataDir = path.join(cursorRoot, 'plugins', 'data', 'codestory');
-    if (usablePluginDataDir(dataDir)) return dataDir;
-  }
-
-  if (!confirmedCursorIdentity(options.env || process.env)) return null;
-  const fallback = path.join(home, '.cursor', 'plugins', 'data', 'codestory');
-  return usablePluginDataDir(fallback) ? fallback : null;
-}
-
-const cursorDogfoodMarker = 'CODESTORY_CURSOR_DOGFOOD';
-
-function confirmedCursorIdentity(env = process.env) {
-  return Boolean(
-    env.CURSOR_PLUGIN_ROOT
-    || env[cursorDogfoodMarker] === '1'
-  );
-}
-
-function usablePluginDataDir(dataDir) {
-  try {
-    if (fs.existsSync(dataDir)) return fs.statSync(dataDir).isDirectory();
-    const dataRoot = path.dirname(dataDir);
-    if (fs.existsSync(dataRoot)) return fs.statSync(dataRoot).isDirectory();
-    fs.accessSync(path.dirname(dataRoot), fs.constants.W_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function pluginDataDir() {
-  return process.env.PLUGIN_DATA
-    || process.env.CLAUDE_PLUGIN_DATA
-    || process.env.COPILOT_PLUGIN_DATA
-    || process.env.CODESTORY_PLUGIN_DATA
-    || inferredCodexPluginDataDir()
-    || inferredCursorPluginDataDir();
 }
 
 const cursorLocalOverrideFileName = 'local-overrides.json';
@@ -2870,8 +2802,7 @@ async function resolveManagedCli(dataDir, version, warnings, options = {}) {
   }
   const versionDir = path.join(dataDir, 'codestory-cli', version);
   if (fs.existsSync(versionDir)) {
-    const existing = verifyPublishedManagedCli(versionDir, version, target,
-      (cli) => probeResolvedCli(cli, { timeout: options.probeTimeoutMs }));
+    const existing = verifyPublishedManagedCli(versionDir, version, target);
     if (existing.verified) return existing.resolved;
     warnings.push(`managed_cli_verification_failed:${existing.reason}`);
   }
@@ -2913,9 +2844,6 @@ async function resolveCli(options = {}) {
   const devReceipt = validateDevCliReceipt(pluginRoot, {
     expectedPluginVersion: version,
     expectedCliVersion: managedVersion,
-    probeVersion: options.probeTimeoutMs
-      ? (cliPath) => probeResolvedCli({ path: cliPath }, { timeout: options.probeTimeoutMs })
-      : undefined,
   });
   if (process.env.CODESTORY_CLI && devReceipt.state !== 'absent') {
     const reason = 'codestory_dev_cli_ambiguous_override';
@@ -3124,8 +3052,7 @@ function probeResolvedCli(resolved, options = {}) {
   const result = spawnCli(resolved.path, ['--version'], {
     encoding: 'utf8',
     env,
-    timeout: options.timeout ?? cliVersionProbeTimeoutMs,
-    ...(options.timeout ? { killSignal: 'SIGKILL', maxBuffer: 8192 } : {}),
+    timeout: cliVersionProbeTimeoutMs,
     windowsHide: true,
   });
   const output = `${result.stdout || ''}\n${result.stderr || ''}`;
@@ -4858,25 +4785,6 @@ async function runLookupRefreshWorker() {
   runLookupRefresh(parameters);
 }
 
-// Startup can read an existing install, but must never provision or schedule refresh.
-async function sessionSnapshot(project) {
-  if (process.env.CODESTORY_CLI || !selectExplicitProject(project).ok) return null;
-  const data = pluginDataDir();
-  if (data && !path.isAbsolute(data)) return null;
-  const timeout = 500;
-  const resolved = await resolveCli({ provision: false, probeTimeoutMs: timeout });
-  if (!resolved.path || !resolved.manifestPath) return null;
-  const limit = 1200;
-  const result = spawnCodeStoryCliSync(resolved.path, [
-    'find', '--snapshot', '--project', project, '--max-bytes', String(limit), '--lookup-status',
-  ], { cwd: project, timeout, killSignal: 'SIGKILL', maxBuffer: 8192, windowsHide: true, encoding: 'utf8' });
-  if (result.error || result.status !== 0) return null;
-  const reply = JSON.parse(result.stdout);
-  if (typeof reply?.refresh_recommended !== 'boolean' || typeof reply.text !== 'string'
-      || !reply.text.startsWith('Repository snapshot') || Buffer.byteLength(reply.text) > limit) return null;
-  return reply.text.trimEnd();
-}
-
 function runLookup(cli, project, command, args) {
   const requestedAt = Date.now();
   const separator = args.indexOf('--');
@@ -5730,7 +5638,6 @@ if (require.main === module) {
 } else {
   module.exports = {
     resolveCli,
-    sessionSnapshot,
     runLookup,
     runPacket,
     _test: {

@@ -23,6 +23,9 @@ const ROUTING_ACTIONS = Object.freeze([
   "packet",
   "tool_search",
 ]);
+// Use the verifier's own generated catalog, never the candidate's asserted version.
+export const PUBLICATION_STAMP_SCHEMA_VERSION = GENERATED_MCP_CATALOG.wireContract.publicationStampSchemaVersion;
+export const MINIMUM_STAMP_SCHEMA_VERSION = GENERATED_MCP_CATALOG.wireContract.minimumCompatiblePublicationStampSchemaVersion;
 export const MCP_PROTOCOL_REVISIONS = Object.freeze([
   "2024-11-05",
   "2025-03-26",
@@ -253,7 +256,7 @@ export const STATIC_PARITY_HOSTS = deepFreeze({
   },
 });
 
-const STATIC_ROSTER_PATHS = Object.freeze([
+export const STATIC_ROSTER_PATHS = Object.freeze([
   "plugin.json",
   "cli-version.json",
   "generated-mcp-catalog.json",
@@ -264,6 +267,8 @@ const STATIC_ROSTER_PATHS = Object.freeze([
   ".cursor-plugin/plugin.json",
   "hooks/claude-codex-hooks.json",
   "hooks/codestory-activate.cjs",
+  "hooks/codestory-runtime.cjs",
+  "scripts/codestory-dev-cli-contract.cjs",
   "hooks/copilot-hooks.json",
   "hooks/cursor-hooks.json",
   "mcp.cursor.json",
@@ -1279,7 +1284,7 @@ function validateSearchResult(body) {
   validateProjectionEnvelope(body, "search result");
   if (body.evidence.length === 0) fail("search result is incomplete");
   body.evidence.forEach((entry, index) => {
-    requireExactKeys(entry, ["identity", "path", "symbol_id", "start_line", "end_line", "excerpt"], `search result evidence ${index}`);
+    requireExactKeys(entry, ["identity", "path", "symbol_id", "display_name", "start_line", "end_line", "excerpt"], `search result evidence ${index}`);
     requireExactKeys(entry.identity, ["evidence_id"], `search result evidence ${index}.identity`);
     if (!nonemptyString(entry.identity.evidence_id) || !nonemptyString(entry.path)
         || !(entry.symbol_id === null || nonemptyString(entry.symbol_id))) fail(`search result evidence ${index} is invalid`);
@@ -2076,7 +2081,7 @@ export async function validateStaticHostParity(pluginRoot, expectedIdentity) {
         fail("claude_code hook structure is invalid");
       }
       const command = sessionStart[0].hooks[0];
-      requireExactKeys(command, ["type", "command", "commandWindows", "timeout", "statusMessage"], "claude_code hook command");
+      requireExactKeys(command, ["type", "command", "commandWindows", "timeout"], "claude_code hook command");
       if (command.type !== "command"
           || command.command !== "command -v node >/dev/null 2>&1 && node \"${CLAUDE_PLUGIN_ROOT}/hooks/codestory-activate.cjs\" || exit 0"
           || command.commandWindows !== "if (Get-Command node -ErrorAction SilentlyContinue) { node \"$env:CLAUDE_PLUGIN_ROOT\\hooks\\codestory-activate.cjs\" }"
@@ -2093,11 +2098,8 @@ export async function validateStaticHostParity(pluginRoot, expectedIdentity) {
           || command.timeoutSec !== 300) fail(`${host} hook command is not the canonical launcher`);
     }
     if (host === "cursor") {
-      if (!/^---\ndescription: Load the canonical CodeStory grounding skill\.\n/u.test(ruleText)
-          || !ruleText.includes("alwaysApply: true")
-          || !ruleText.includes("[canonical codestory-grounding skill](../skills/codestory-grounding/SKILL.md)")
-          || !ruleText.includes("sole source of truth")
-          || !ruleText.includes("adds no parallel instructions")) {
+      if (!/^---\ndescription: [^\n]+\nglobs:\nalwaysApply: false\n---\n/u.test(ruleText)
+          || !ruleText.includes("[canonical codestory-grounding skill](../skills/codestory-grounding/SKILL.md)")) {
         fail("cursor rule is not the canonical skill pointer");
       }
       if (/Routing contract:|Discovery leads come from|verify_indexed_direct_calls|Inspect source after a packet/u.test(ruleText)) {

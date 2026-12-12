@@ -8,8 +8,8 @@ with the code that matters. Ask where a behavior lives, follow a call to
 its source, or see which tests might be affected by an edit.
 
 On an indexed checkout, `cs find --snapshot` shows a few starting points
-whose files still match the index. A fresh plugin session can receive this
-map automatically. [How the map works](docs/users/what-to-expect.md)
+whose files still match the index. The map stays out of new sessions until
+you request it. [How the map works](docs/users/what-to-expect.md)
 
 The released executable includes CodeRankEmbed Q8 and its accelerator engine.
 There is no service to start, model to fetch separately, port to manage, or

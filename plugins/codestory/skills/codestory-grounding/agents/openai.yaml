@@ -1,7 +1,7 @@
 interface:
   display_name: "CodeStory Grounding"
   short_description: "Ground local repos through CodeStory MCP."
-  default_prompt: "Read and follow the loaded codestory-grounding skill. It is the sole source of truth for CodeStory tool routing and evidence boundaries; this metadata adds no parallel instructions."
+  default_prompt: "Find the relevant code and tests in this checkout. Cite the source and flag uncertain links."
 dependencies:
   tools:
     - type: "mcp"

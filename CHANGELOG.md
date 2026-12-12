@@ -4,9 +4,9 @@
 
 ## 0.18.0
 
-### Start a session with the repository in view
+### Find the code behind a change
 
-A fresh plugin session can open with a short map of the indexed checkout. It shows where to start reading, which functions call each other and a test when one is available. CodeStory checks the files before showing them. The map reuses the local index and stores no conversation history. Run `cs find --snapshot` to see it in the shell.
+New plugin sessions open without a generic repository tour or a required skill read. Ask for a map with `cs find --snapshot` when you need one. It checks indexed files against your checkout and shows starting points, calls and possible tests without storing chat history.
 
 - Describe a behavior with `cs find --question "Where are retry delays calculated?"`. If you have a file and line or a diff, include it to start there. The reply distinguishes indexed calls from text matches.
 - After an edit, `cs refs --changed` connects tracked changes to functions, callers and possible tests. It tells you which side of the edit matches the index.
@@ -16,7 +16,7 @@ A fresh plugin session can open with a short map of the indexed checkout. It sho
 
 Given a file and starting line, `cs read PATH:LINE` showed the complete function in **600 of 600** lookups across six languages. Reading 40 lines with `sed` covered 558. On those 558 matches, CodeStory returned **42.1% fewer text tokens** (94,556 vs. 163,171). A 10-line window used fewer tokens on short functions but covered only 303 of 600.
 
-The [comparison and raw counts](https://github.com/TheGreenCedar/CodeStory/issues/2653) use 60 public repository excerpts and count reply text with `o200k_base`. They exclude indexing, startup and model work. The optional startup map added a median of 91 tokens per checkout. When starting with a description alone, CodeStory ranked the target in the first five results 374 times out of 600, compared with 359 for a standalone keyword ranker.
+The [comparison and raw counts](https://github.com/TheGreenCedar/CodeStory/issues/2653) use 60 public repository excerpts and count reply text with `o200k_base`. They exclude indexing, startup and model work. The on-demand map used a median of 91 tokens per checkout. When starting with a description alone, CodeStory ranked the target in the first five results 374 times out of 600, compared with 359 for a standalone keyword ranker.
 
 Smaller replies did not translate into lower total token use in a three-task Django pilot. With ordinary shell tools, agents used 504,327 tokens in total. Asking them to start with CodeStory raised that to 569,488 (+12.9%, including cached input). When given a choice, none of the three agents used CodeStory. This small sample cannot predict costs on other projects.
 
