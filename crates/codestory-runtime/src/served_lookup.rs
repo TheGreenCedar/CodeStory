@@ -869,9 +869,19 @@ fn list_relationships(
             gaps = bodies.printed.unprinted_ranges(path, low, high);
         }
         for (start, end) in gaps {
-            let _ = writeln!(out, "== {path}:{start}-{end} {qualified}");
+            let _ = writeln!(out, "== {path}:{start}-{end} {}", printable(qualified));
             for row in start..=end {
-                let _ = writeln!(out, "{row}: {}", bounded(lines[row as usize - 1]));
+                let line = lines[row as usize - 1];
+                // Preserve a long line in the requested function if it fits.
+                let code = if index.implicit
+                    && roots.contains(&decl.definition().id)
+                    && out.len() + line.len() + 12 <= bodies.max_bytes
+                {
+                    printable(line)
+                } else {
+                    bounded(line)
+                };
+                let _ = writeln!(out, "{row}: {code}");
             }
             bodies.printed.add(path, start, end);
             bodies.remaining -= (end + 1 - start) as usize;
@@ -2973,10 +2983,12 @@ fn read_selector(
                             definition.name == symbol || definition.qualified == symbol
                         })
                         .collect::<Vec<_>>();
-                    if found.is_empty() && !wanted.is_empty() {
+                    // A local can match literally while its namesake method
+                    // is stored as Owner.name. Check for that method first.
+                    if !wanted.is_empty() && !found.iter().any(|def| is_scope_kind(def.kind)) {
                         found = definitions
                             .iter()
-                            .filter(|definition| definition.answers_to(&wanted))
+                            .filter(|def| def.answers_to(&wanted))
                             .collect();
                     }
                     if found

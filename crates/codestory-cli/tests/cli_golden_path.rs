@@ -1560,6 +1560,30 @@ src/lib.rs (changed since indexing)
 }
 
 #[test]
+fn read_method_is_not_shadowed_by_local_assignments() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let expression = format!("return self.balance  # {}", "long expression ".repeat(22));
+    fs::write(
+        root.join("store.py"),
+        format!("class Cart:\n    @property\n    def amount(self):\n        {expression}\n\ndef unrelated():\n    amount = 7\n    return amount\n"),
+    ).unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    let read = |symbol| run_lookup(root, cache.path(), &["read", symbol]);
+    assert_eq!(read("store.py::amount"), read("store.py::Cart.amount"));
+    let question = run_lookup(root, cache.path(), &["find", "--question", "store.py:3"]);
+    assert!(
+        question.contains("@property") && question.contains(expression.trim_end()),
+        "{question}"
+    );
+}
+
+#[test]
 fn read_returns_complete_declarations_for_many_selectors() {
     let workspace = tempdir().expect("workspace");
     let cache = tempdir().expect("cache");

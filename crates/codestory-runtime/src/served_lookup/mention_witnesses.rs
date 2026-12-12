@@ -146,7 +146,7 @@ pub(super) fn append_mentions(
             };
             bytes_left = remaining;
             let path = &home.file.path;
-            let mut first = true;
+            let mut previous = None;
             for (offset, line) in home.text.lines().enumerate() {
                 let row = offset as u32 + 1;
                 if printed.has_line(path, row)
@@ -158,8 +158,15 @@ pub(super) fn append_mentions(
                     continue;
                 }
                 let mut snippet = String::new();
-                if first || *lines_left == 0 {
-                    let _ = writeln!(snippet, "== {}:{row}", printable(path));
+                let owner = enclosing_scope(&home.definitions, row);
+                let group = owner.map(|def| def.id);
+                if previous != Some(group) || *lines_left == 0 {
+                    let _ = write!(snippet, "== {}:{row}", printable(path));
+                    if let Some(def) = owner {
+                        let _ = write!(snippet, " {}", bounded(&def.qualified));
+                    }
+                    snippet.push('\n');
+                    previous = Some(group);
                 }
                 if *lines_left > 0 {
                     let _ = writeln!(snippet, "{row}: {}", bounded(line));
@@ -169,7 +176,6 @@ pub(super) fn append_mentions(
                     break 'files;
                 }
                 matches.push_str(&snippet);
-                first = false;
                 if show_source && *lines_left == 0 {
                     break 'files;
                 }

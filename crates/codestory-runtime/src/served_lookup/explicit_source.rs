@@ -72,7 +72,7 @@ impl ExplicitReply {
     }
 
     pub(super) fn relationship_roots(
-        &self,
+        &mut self,
         root: &Path,
         index: &mut Index<'_>,
         out: &mut String,
@@ -82,10 +82,18 @@ impl ExplicitReply {
             let file =
                 LiveFile::from_bytes(root, root.join(&location.path), location.text.as_bytes());
             let target = Target::Line(*location.lines.start());
-            if let Some(id) = relationship_definition(out, Some(index), &file, target, None)
-                && !roots.contains(&id)
-            {
-                roots.push(id);
+            if let Some(id) = relationship_definition(out, Some(index), &file, target, None) {
+                if !roots.contains(&id) {
+                    roots.push(id);
+                }
+            } else if self.bodies.remaining > 0 {
+                // Ambiguous index positions still have useful current source.
+                self.bodies.live_selection(
+                    out,
+                    &location.path,
+                    &location.text,
+                    Target::Line(*location.lines.start()),
+                );
             }
         }
         roots

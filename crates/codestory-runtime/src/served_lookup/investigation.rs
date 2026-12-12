@@ -135,7 +135,7 @@ pub fn find_implementations(
                 bounded(&named.join(", "))
             );
         }
-        let mut excerpts = String::new();
+        let mut excerpts = Vec::new();
         let mut roots = Vec::new();
         let mut first_source = None;
         let line_budget = body_lines.unwrap_or(0);
@@ -172,15 +172,12 @@ pub fn find_implementations(
             if remaining == 0 || named_missing {
                 continue;
             }
-            let body_budget = remaining.min(if roots.len() == 1 { 26 } else { 16 });
-            let _ = writeln!(
-                excerpts,
-                "== {path}:{} {}",
-                hit.start_line,
-                bounded(&hit.name)
-            );
+            let slots = result.hits.len() + 1 - roots.len();
+            let body_budget = remaining.div_ceil(slots).min(26);
+            let mut excerpt = format!("== {path}:{} {}\n", hit.start_line, bounded(&hit.name));
             remaining -=
-                append_witness_lines(&mut excerpts, question, body, hit.start_line, body_budget);
+                append_witness_lines(&mut excerpt, question, body, hit.start_line, body_budget);
+            excerpts.push(excerpt);
         }
         if roots.is_empty() {
             out.push_str("No verified implementation matched the question. Try a literal identifier or file path.\n");
@@ -233,7 +230,10 @@ pub fn find_implementations(
             &mut (line_budget / 3),
             max_bytes,
         );
-        append_sections(&mut out, &[&excerpts, &related, &mentions], max_bytes);
+        // One long first result must not displace every later declaration.
+        let mut sections: Vec<_> = excerpts.iter().map(String::as_str).collect();
+        sections.extend([related.as_str(), mentions.as_str()]);
+        append_sections(&mut out, &sections, max_bytes);
         let mut reply = lookup_reply(out, max_bytes, Some(&index), &[first_source.as_deref()]);
         reply.refresh_recommended |= result.refresh_recommended || stale > 0;
         Ok((reply, roots.is_empty().then(|| question.to_owned())))
