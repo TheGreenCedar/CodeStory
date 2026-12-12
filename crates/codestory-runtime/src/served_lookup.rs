@@ -1078,7 +1078,16 @@ fn in_scope(scope: Option<&ignore::overrides::Override>, path: &Path) -> bool {
     // A discovered filename must fit on one unambiguous, copyable source row.
     path.to_str()
         .is_some_and(|s| !s.chars().any(char::is_control))
-        && scope.is_none_or(|scope| !scope.matched(path, false).is_ignore())
+        && scope.is_none_or(|scope| {
+            // A direct index hit bypasses directory traversal, so apply the
+            // same exclusions a walker would encounter on its way to the file.
+            !scope.matched(path, false).is_ignore()
+                && path
+                    .ancestors()
+                    .skip(1)
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .all(|parent| !scope.matched(parent, true).is_ignore())
+        })
 }
 
 fn live_paths(root: &Path, file_globs: &[String]) -> Result<Vec<String>, ApiError> {

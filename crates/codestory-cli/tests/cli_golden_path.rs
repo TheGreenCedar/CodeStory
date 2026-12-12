@@ -1119,6 +1119,59 @@ fn lookup_never_renders_control_characters_in_discovered_paths() {
 }
 
 #[test]
+fn lookup_directory_exclusions_apply_before_and_after_indexing() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let deep = root.join("part/".repeat(24));
+    fs::create_dir_all(&deep).unwrap();
+    fs::create_dir_all(root.join("private/inner")).unwrap();
+    fs::write(
+        deep.join("app.go"),
+        "package main\nfunc Visible() { /* marker */ }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("private/inner/other.go"),
+        "package main\nfunc Hidden() { /* marker */ }\n",
+    )
+    .unwrap();
+    let probe = |pattern, indexed| {
+        for action in [
+            &["find", "marker"][..],
+            &["refs", "marker"],
+            &["find", "--question", "marker"],
+            &["find", "--snapshot"],
+        ] {
+            let args = [action, &["--file-glob", pattern]].concat();
+            let text = run_lookup(root, cache.path(), &args);
+            assert!(
+                !text.contains("other.go") && !text.contains("Hidden"),
+                "{args:?} {text}"
+            );
+            if indexed || action[1] != "--snapshot" {
+                assert!(text.contains("app.go"), "{args:?} {text}");
+            }
+        }
+    };
+    probe("!private", false);
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    for pattern in [
+        "!private",
+        "!private/",
+        "!/private",
+        "!inner",
+        "!private/**",
+    ] {
+        probe(pattern, true);
+    }
+}
+
+#[test]
 fn lookup_byte_limits_include_metadata_and_preserve_literal_counts() {
     let workspace = tempdir().expect("workspace");
     let cache = tempdir().expect("cache");

@@ -14,7 +14,6 @@ const NAME_BYTES: usize = 24 * 1024 * 1024;
 const NAME_ENTRIES: usize = 20_000;
 const NAME_FILES: usize = 4_096;
 const NAME_PARSE_FILES: usize = 24;
-const PATH_DEPTH: usize = 24;
 
 pub(super) struct ExplicitReply {
     pub text: String,
@@ -313,10 +312,7 @@ fn read_path(
 /// ancestors of the requested path. Unrelated siblings do not affect admission.
 pub(crate) fn discoverable_path(root: &Path, absolute: &Path, relative: &Path) -> bool {
     let depth = relative.components().count();
-    if depth == 0
-        || depth > PATH_DEPTH
-        || !std::fs::symlink_metadata(absolute).is_ok_and(|metadata| metadata.is_file())
-    {
+    if depth == 0 || !std::fs::symlink_metadata(absolute).is_ok_and(|metadata| metadata.is_file()) {
         return false;
     }
     for directory in absolute.ancestors().skip(1).take(depth) {
