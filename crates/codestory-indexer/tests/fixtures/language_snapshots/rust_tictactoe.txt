@@ -540,13 +540,6 @@ access node=VARIABLE:temp_field@329 kind=Private
 access node=VARIABLE:tictactoe@400 kind=Private
 access node=VARIABLE:total@112 kind=Private
 access node=VARIABLE:turn_value@301 kind=Private
-impl_anchor node=<missing:-3211042867495221915>
-impl_anchor node=<missing:-9213838937108726283>
-impl_anchor node=<missing:1474290574762620565>
-impl_anchor node=<missing:3826534972331729346>
-impl_anchor node=<missing:4350407868628819136>
-impl_anchor node=<missing:4351411722745186554>
-impl_anchor node=<missing:4352078440727259340>
 callable_state CallableProjectionState { file_id: 2795638767924858044, symbol_key: "13:Player::name", node_id: NodeId(7901299584274057942), signature_hash: 2337928819342862641, normalized_signature: Some("outline:-1793518511152586733"), body_hash: 1844935322489418739, start_line: 199, end_line: 199 }
 callable_state CallableProjectionState { file_id: 2795638767924858044, symbol_key: "13:Player::token", node_id: NodeId(8943915237020985200), signature_hash: -4748688299950841463, normalized_signature: Some("outline:-1793518511152586733"), body_hash: 961989463784140794, start_line: 198, end_line: 198 }
 callable_state CallableProjectionState { file_id: 2795638767924858044, symbol_key: "13:Player::turn", node_id: NodeId(-4338412032649325826), signature_hash: -5978591076735847679, normalized_signature: Some("outline:-1793518511152586733"), body_hash: -4823905825912693835, start_line: 197, end_line: 197 }

@@ -819,6 +819,37 @@ impl MyStruct {
 }
 
 #[test]
+fn rust_local_type_cannot_be_rebound_to_another_files_associated_type() -> Result<()> {
+    let config = get_language_for_ext("rs").unwrap();
+    let source = r#"
+struct Parser;
+impl Parse for Parser {
+    type Error = Error;
+    fn fail() -> Error { Error::new() }
+}
+pub struct Error;
+impl Error { pub fn new() -> Self { Error } }
+impl Display for Error {}
+impl Build for External {}
+"#;
+    let indexed = index_file(Path::new("parser.rs"), source, &config, None, None)?;
+    let anchors = indexed
+        .impl_anchor_node_ids
+        .iter()
+        .map(|id| {
+            let node = indexed
+                .nodes
+                .iter()
+                .find(|node| node.id == *id)
+                .expect("a pending impl should have a node");
+            node.serialized_name.as_str()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(anchors, ["External"]);
+    Ok(())
+}
+
+#[test]
 fn test_rust_type_anchor_prefers_declaration_over_impl_anchor() -> Result<()> {
     let rust_code = r#"
 pub struct AppController;

@@ -11377,6 +11377,7 @@ fn definition_occurrences(
     unique_nodes: &HashMap<NodeId, Node>,
     canonical_roles: &HashMap<NodeId, CanonicalNodeRole>,
     file_id: NodeId,
+    language: &str,
 ) -> Vec<Occurrence> {
     let mut occurrences = Vec::new();
     for node in unique_nodes.values() {
@@ -11389,7 +11390,8 @@ fn definition_occurrences(
                 }
                 // Python decorator uses have callable nodes but no body of their own.
                 Some(CanonicalNodeRole::Reference)
-                    if matches!(node.kind, NodeKind::FUNCTION | NodeKind::METHOD) =>
+                    if language == "python"
+                        && matches!(node.kind, NodeKind::FUNCTION | NodeKind::METHOD) =>
                 {
                     OccurrenceKind::REFERENCE
                 }
@@ -11654,6 +11656,12 @@ fn node_needs_declaration_ordinal(node: &Node) -> bool {
     !is_type_like_kind(node.kind) && node.kind != NodeKind::FILE
 }
 
+fn is_impl_anchor(node: &Node) -> bool {
+    node.canonical_id
+        .as_deref()
+        .is_some_and(|id| id.starts_with("impl_anchor:"))
+}
+
 fn preserved_canonical_id(node: &Node) -> Option<&str> {
     node.canonical_id.as_deref().filter(|value| {
         value.starts_with("openapi:endpoint:")
@@ -11799,11 +11807,15 @@ fn canonicalize_nodes_with_file_identity(
             .copied()
             .unwrap_or(CanonicalNodeRole::Unspecified);
         node.id = new_id;
-        node.canonical_id = Some(if selected_role == CanonicalNodeRole::ImplAnchor {
-            format!("impl_anchor:{canonical_id}")
-        } else {
-            canonical_id
-        });
+        node.canonical_id = Some(
+            if selected_role == CanonicalNodeRole::ImplAnchor
+                || (canonical_roles.is_empty() && is_impl_anchor(&node))
+            {
+                format!("impl_anchor:{canonical_id}")
+            } else {
+                canonical_id
+            },
+        );
         deduped_nodes.push(node);
     }
 
@@ -12204,27 +12216,7 @@ fn post_process_index_results(
 }
 
 fn remap_pending_node_id(storage: &mut IntermediateStorage, from: NodeId, to: NodeId) {
-    for edge in &mut storage.edges {
-        if edge.source == from {
-            edge.source = to;
-        }
-        if edge.target == from {
-            edge.target = to;
-        }
-        if edge.resolved_source == Some(from) {
-            edge.resolved_source = Some(to);
-        }
-        if edge.resolved_target == Some(from) {
-            edge.resolved_target = Some(to);
-        }
-    }
-
-    for occurrence in &mut storage.occurrences {
-        if occurrence.element_id == from.0 {
-            occurrence.element_id = to.0;
-        }
-    }
-
+    remap_local_node_id(&mut storage.edges, &mut storage.occurrences, from, to);
     for (node_id, _) in &mut storage.component_access {
         if *node_id == from {
             *node_id = to;
@@ -12234,12 +12226,6 @@ fn remap_pending_node_id(storage: &mut IntermediateStorage, from: NodeId, to: No
     for state in &mut storage.callable_projection_states {
         if state.node_id == from {
             state.node_id = to;
-        }
-    }
-
-    for node_id in &mut storage.impl_anchor_node_ids {
-        if *node_id == from {
-            *node_id = to;
         }
     }
 }
@@ -12515,34 +12501,8 @@ fn reconcile_local_impl_anchor_nodes(
     }
 
     for (from, to) in &remaps {
-        for edge in edges.iter_mut() {
-            if edge.source == *from {
-                edge.source = *to;
-            }
-            if edge.target == *from {
-                edge.target = *to;
-            }
-            if edge.resolved_source == Some(*from) {
-                edge.resolved_source = Some(*to);
-            }
-            if edge.resolved_target == Some(*from) {
-                edge.resolved_target = Some(*to);
-            }
-        }
-
-        for occurrence in occurrences.iter_mut() {
-            if occurrence.element_id == from.0 {
-                occurrence.element_id = to.0;
-            }
-        }
-
+        remap_local_node_id(edges, occurrences, *from, *to);
         for (node_id, _) in component_access.iter_mut() {
-            if *node_id == *from {
-                *node_id = *to;
-            }
-        }
-
-        for node_id in impl_anchor_node_ids.iter_mut() {
             if *node_id == *from {
                 *node_id = *to;
             }
@@ -17128,6 +17088,7 @@ fn index_file_with_resolution_inputs(
         &unique_nodes,
         &canonical_role_by_node_id,
         file_id,
+        language_config.language_name,
     ));
 
     // 3. Resolve qualified names, canonicalize IDs, and remap projections.
@@ -17157,13 +17118,14 @@ fn index_file_with_resolution_inputs(
         }
     }
     let component_access = remapped_component_access.into_iter().collect::<Vec<_>>();
-    let mut impl_anchor_node_ids = canonical_role_by_node_id
+    // Only unresolved impls can bind across files. An impl folded into
+    // a local declaration must never turn that declaration into an anchor.
+    let mut impl_anchor_node_ids = final_nodes
         .iter()
-        .filter(|(_, role)| **role == CanonicalNodeRole::ImplAnchor)
-        .map(|(node_id, _)| id_remap.get(node_id).copied().unwrap_or(*node_id))
+        .filter(|node| is_impl_anchor(node))
+        .map(|node| node.id)
         .collect::<Vec<_>>();
     impl_anchor_node_ids.sort_unstable();
-    impl_anchor_node_ids.dedup();
 
     let mut final_nodes = final_nodes;
     let mut component_access = component_access;

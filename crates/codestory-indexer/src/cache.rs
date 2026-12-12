@@ -1140,7 +1140,9 @@ mod tests {
 
     #[test]
     fn callable_declaration_cache_revision_leaves_other_languages_reusable() {
-        for extension in ["py", "rs", "go", "c", "cpp", "js", "ts", "tsx"] {
+        for extension in [
+            "py", "pyi", "rs", "go", "dart", "c", "cpp", "js", "ts", "tsx",
+        ] {
             let config = crate::get_language_for_ext(extension).expect("parser config");
             let root = Path::new("project");
             let path = Path::new("source");
@@ -1153,6 +1155,14 @@ mod tests {
             mix_str(&mut previous, config.language_name);
             mix_str(&mut previous, config.graph_query);
             mix_optional_str(&mut previous, config.tags_query);
+            let prior_revision = match config.language_name {
+                "python" => Some("python-callable-declaration-v1"),
+                "rust" => Some("rust-callable-declaration-v4"),
+                language => crate::current_file_extraction_revision(language),
+            };
+            if let Some(revision) = prior_revision {
+                mix_str(&mut previous, revision);
+            }
             if matches!(
                 config.language_name,
                 "c" | "cpp" | "javascript" | "typescript"
@@ -1178,7 +1188,7 @@ mod tests {
                     .expect("cache key");
             assert_eq!(
                 current != previous,
-                matches!(extension, "py" | "rs"),
+                matches!(extension, "py" | "pyi" | "rs"),
                 "{extension}"
             );
         }
