@@ -2720,7 +2720,10 @@ function validateIssueWorkflows(workflows, violations) {
   if (!saga) {
     violations.push(`${sagaFile} must exist`);
   } else {
-    add(violations, trigger(saga, "pull_request_target") !== undefined, `${sagaFile} must use pull_request_target`);
+    const events = ["opened", "edited", "reopened", "ready_for_review", "synchronize", "labeled"];
+    add(violations, sameMembers(object(trigger(saga, "pull_request")).types, events),
+      `${sagaFile} must check issue links on pull_request events`);
+    add(violations, trigger(saga, "pull_request_target") === undefined, `${sagaFile} must not use pull_request_target`);
     // The guard's structural pins (job existence and its permission scope) are rule
     // instances and live in release-claims.json under
     // workflow_policy.structural_pins; structuralPinViolations evaluates them.

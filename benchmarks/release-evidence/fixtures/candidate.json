@@ -62,9 +62,9 @@
   },
   "release_claims": {
     "graph_schema": "codestory.release-claims/v1",
-    "graph_sha256": "cfdef6df75a6f705a551a25b28985ed718815e7a0a210f32db0dcc50a74ff5df",
-    "observed_at": "2026-08-09T12:50:08.593Z",
-    "expires_at": "2026-08-10T12:50:08.593Z",
+    "graph_sha256": "4f727cee210d7a0fabeaee046cfff682b88bda684d5ec5d346fd09c54b1df331",
+    "observed_at": "2026-12-12T16:14:56.329Z",
+    "expires_at": "2026-12-13T16:14:56.329Z",
     "requested_claims": [
       {
         "id": "performance",
@@ -85,9 +85,9 @@
         "type": "performance",
         "tier": "live_behavior",
         "status": "measured",
-        "graph_sha256": "cfdef6df75a6f705a551a25b28985ed718815e7a0a210f32db0dcc50a74ff5df",
-        "observed_at": "2026-08-09T12:50:08.593Z",
-        "expires_at": "2026-08-10T12:50:08.593Z",
+        "graph_sha256": "4f727cee210d7a0fabeaee046cfff682b88bda684d5ec5d346fd09c54b1df331",
+        "observed_at": "2026-12-12T16:14:56.329Z",
+        "expires_at": "2026-12-13T16:14:56.329Z",
         "identity": {
           "repository": "TheGreenCedar/CodeStory",
           "commit": "2222222222222222222222222222222222222222",
@@ -106,9 +106,9 @@
         "type": "answer_quality",
         "tier": "answer_quality",
         "status": "pass",
-        "graph_sha256": "cfdef6df75a6f705a551a25b28985ed718815e7a0a210f32db0dcc50a74ff5df",
-        "observed_at": "2026-08-09T12:50:08.593Z",
-        "expires_at": "2026-08-10T12:50:08.593Z",
+        "graph_sha256": "4f727cee210d7a0fabeaee046cfff682b88bda684d5ec5d346fd09c54b1df331",
+        "observed_at": "2026-12-12T16:14:56.329Z",
+        "expires_at": "2026-12-13T16:14:56.329Z",
         "identity": {
           "repository": "TheGreenCedar/CodeStory",
           "commit": "2222222222222222222222222222222222222222",

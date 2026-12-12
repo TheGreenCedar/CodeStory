@@ -1481,6 +1481,15 @@ test("every release-proof workflow rejects CPU selectors at every structural lev
   });
 });
 
+test("issue link guard checks body edits without elevated pull request events", () => {
+  const workflows = loadWorkflows();
+  const guard = workflows.get("saga-issue-link-guard.yml");
+  guard.on.pull_request.types = guard.on.pull_request.types.filter(type => type !== "edited");
+  assert.match(validateWorkflows(workflows).join("\n"), /must check issue links on pull_request events/);
+  guard.on.pull_request_target = guard.on.pull_request;
+  assert.match(validateWorkflows(workflows).join("\n"), /must not use pull_request_target/);
+});
+
 test("constant calibration structure rejects qualification, 3x3 sampling, repeated setup, and Linux gating", async (t) => {
   assert.deepEqual(validateWorkflows(loadWorkflows()), []);
   const metalFile = "macos-metal-proof.yml";

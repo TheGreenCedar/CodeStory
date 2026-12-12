@@ -3781,7 +3781,7 @@
         "file": "saga-issue-link-guard.yml",
         "scope": "pull-requests",
         "access": "read",
-        "reason": "The guard runs on pull_request_target, where the token can reach repository secrets. Reading the pull request body is the only scope its check needs, so the workflow-level grant is pinned to exactly pull-requests: read - any widening toward write access on a fork-triggered workflow requires a reviewed graph edit."
+        "reason": "The issue link check reads pull request metadata from the event. Keep pull request permissions read-only, including on contributions from forks."
       },
       "close_dev_issues_job": {
         "kind": "job",

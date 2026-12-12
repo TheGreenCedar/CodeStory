@@ -7,7 +7,7 @@
   "baseline_id": "ci-contract-v1@1111111111111111111111111111111111111111",
   "baseline_sha256": "0bbbe6dd8b4000151edf7b1270959d08e94e08db876e7f2372b25613e0f237c1",
   "candidate_path": "benchmarks/release-evidence/fixtures/candidate.json",
-  "candidate_sha256": "3c0bec2846faf68d7ffbc0ce6822136c97dbf4d091ca0bfce7fbb1a5c8edacb3",
+  "candidate_sha256": "a84f314c3492cee55c73a794347f636b52eab797dff9c693c2dae7dcf3008c44",
   "artifact_paths": [
     {
       "path": "candidate-stats.json",
@@ -26,9 +26,9 @@
       "type": "performance",
       "tier": "live_behavior",
       "status": "pass",
-      "graph_sha256": "cfdef6df75a6f705a551a25b28985ed718815e7a0a210f32db0dcc50a74ff5df",
-      "observed_at": "2026-08-09T12:50:08.593Z",
-      "expires_at": "2026-08-10T12:50:08.593Z",
+      "graph_sha256": "4f727cee210d7a0fabeaee046cfff682b88bda684d5ec5d346fd09c54b1df331",
+      "observed_at": "2026-12-12T16:14:56.329Z",
+      "expires_at": "2026-12-13T16:14:56.329Z",
       "identity": {
         "repository": "TheGreenCedar/CodeStory",
         "commit": "2222222222222222222222222222222222222222",
@@ -47,9 +47,9 @@
       "type": "answer_quality",
       "tier": "answer_quality",
       "status": "pass",
-      "graph_sha256": "cfdef6df75a6f705a551a25b28985ed718815e7a0a210f32db0dcc50a74ff5df",
-      "observed_at": "2026-08-09T12:50:08.593Z",
-      "expires_at": "2026-08-10T12:50:08.593Z",
+      "graph_sha256": "4f727cee210d7a0fabeaee046cfff682b88bda684d5ec5d346fd09c54b1df331",
+      "observed_at": "2026-12-12T16:14:56.329Z",
+      "expires_at": "2026-12-13T16:14:56.329Z",
       "identity": {
         "repository": "TheGreenCedar/CodeStory",
         "commit": "2222222222222222222222222222222222222222",
@@ -69,10 +69,10 @@
     "schema": "codestory.release-claim-evaluation/v1",
     "status": "pass",
     "graph_schema": "codestory.release-claims/v1",
-    "graph_sha256": "cfdef6df75a6f705a551a25b28985ed718815e7a0a210f32db0dcc50a74ff5df",
+    "graph_sha256": "4f727cee210d7a0fabeaee046cfff682b88bda684d5ec5d346fd09c54b1df331",
     "evidence_selection": "all_matching_rows_must_pass",
     "expected_commit": "2222222222222222222222222222222222222222",
-    "evaluated_at": "2026-08-09T12:50:08.593Z",
+    "evaluated_at": "2026-12-12T16:14:56.329Z",
     "claims": [
       {
         "id": "answer_quality",
