@@ -2,91 +2,39 @@
 
 ## Unreleased
 
-- New sessions can reuse the checkout’s existing index. `cs find --snapshot` shows a few starting points and calls whose files still match. A question with a file and line can include the enclosing function and callers in the same reply.
-- Implementation search now keeps separate functions written on one line. Refresh an older index to pick up those definitions.
-
-- Search for an implementation by describing what it does with `cs find --question`. Include a file and line number or a matching diff to start with the source you named. Use `cs refs --changed` to see which tracked edits affect indexed functions and where other code calls them. Shell users can request broader evidence with `cs packet --question` once full retrieval is ready.
-
-- `find`, `refs` and `read` return numbered source from the current checkout. Batch names or source locations in `refs` or `read`, scope `find` and `refs` with a file glob, and bound the full lookup text in bytes. Call links identify what the pinned index resolved.
-- `codestory-cli setup` installs shell lookup instructions for Codex, Claude Code, Cursor, OpenCode and Antigravity. Cursor uses a project rule. Each setup command can remove its own instructions.
-- MCP clients can opt into a read-only catalog of `find`, `refs` and `read`. It stays stable while the matching runtime downloads. Ordinary indexing restores semantic search data after a background core-only refresh.
-
-- CodeStory keeps readable files searchable when a repository contains a structural file it cannot decode. Coverage reports the omitted file.
-
-- Files with syntax errors can stay up to date when CodeStory verifies the source it could parse. Coverage still reports what the parser could not establish.
-
-- Whole-file lexical search points to the line that best matches the query, so a header mentioning one term is less likely to hide the relevant source.
-
 ## 0.18.0
 
-- Packets reuse one repository identity snapshot while selecting a response, avoiding repeated Git status scans within the same request.
+### Start a session with the repository in view
 
-- Packets can finish selecting their response during the last second of their time allowance instead of being refused early.
+A fresh plugin session can open with a short map of the indexed checkout. It shows where to start reading, which functions call each other and a test when one is available. CodeStory checks the files before showing them. The map reuses the local index and stores no conversation history. Run `cs find --snapshot` to see it in the shell.
 
-- Refreshing a legacy index keeps one database snapshot during the copy, avoiding repeated restarts when the old database is read-only or changes during the copy.
+- Describe a behavior with `cs find --question "Where are retry delays calculated?"`. If you have a file and line or a diff, include it to start there. The reply distinguishes indexed calls from text matches.
+- After an edit, `cs refs --changed` connects tracked changes to functions, callers and possible tests. It tells you which side of the edit matches the index.
+- Use `cs read path::Symbol` for numbered source. Batch several names or locations in one `read` or `refs` request. File filters narrow searches without exposing ignored files.
 
-- Packets retain already found evidence when optional call metadata reaches its deadline, with the incomplete retrieval recorded instead of discarding the results.
+### Smaller replies for known functions
 
-- ID-based navigation reports exact matches instead of labelling correctly selected IDs as fuzzy.
+On 49 Python and Rust functions with decorators or attributes, `cs read` returned all 49 complete with their annotations. The 0.17.7 `snippet --function-body` command returned 48. Across the 48 both got right, the new replies contained **59.5% fewer bytes** (39,946 vs. 98,587). Every reply in that comparison was shorter.
 
-- Rust call navigation preserves explicit local module paths, so a same-named wrapper is not mistaken for the called function. Unsupported or ambiguous qualified paths remain unresolved. Existing Rust indexes rebuild on their next refresh.
+The [comparison](https://github.com/TheGreenCedar/CodeStory/issues/2653) used a known file and function name in 17 public repository excerpts on Apple Silicon. The commands include different surrounding context. The measurement covers command output only. Whole-task token use and speed remain unmeasured for this version.
 
-- Change-impact results show typed symbols before unknown occurrences within the result limit, keeping identifiable downstream impacts visible. Direct evidence describes indexed symbols or occurrences without claiming each is a declaration.
+### Search and navigation
 
-- Rust import navigation reaches declarations when several files import the same symbol, rather than another import occurrence or a weaker partial-name module match. Tied matches in Rust semantic resolution remain unresolved. Existing Rust indexes rebuild once on their next refresh.
+- Search points to the passage that best matches your terms. It respects the result limit across symbols and repository text and flags incomplete scans. Implementation search distinguishes functions written on the same line.
+- Rust navigation follows local module paths and imports more accurately. Ambiguous targets stay unresolved. Macro calls no longer create duplicate definitions. Go navigation distinguishes exported and private members, including Unicode names.
+- Source views keep Python decorators and Rust attributes with their functions. Symbol excerpts report unread bytes. Long declarations open near the line you ask for.
+- Impact results prioritize identified symbols. ID lookups report exact matches. Child lists preserve distinct declarations with the same name.
+- Broad questions can use inline names, paths and small configuration files as evidence. CodeStory keeps explicitly requested probes, treats fenced examples as context and checks delivered text against the current file. The shell can request a wider search with `cs packet --question`.
+- Packets reuse readiness and repository checks within a request. They can return evidence when optional call details run out of time. Continuation links identify source ranges, accept the suggested changes directly and keep previously returned source within the response budget.
 
-- Search results retain indexed display names beside their source locations, including matches without captured excerpts. Custom strict clients must support publication stamp schema 5; the evidence payload family remains schema 3.
+### Upgrading
 
-- Search and packet requests reuse completed readiness checks within the same pinned operation while continuing to check retrieval health and source freshness.
-
-- Search deadlines, cancellations and exhausted packet budgets no longer recommend rebuilding retrieval data; deadline failures suggest retrying or narrowing the request.
-
-- CLI search, packets and query-based navigation prepare missing retrieval data during automatic or full refresh, so a fresh index can be used without a separate retrieval command.
-
-- Search honors the requested result limit across symbol and repository-text matches and reports when additional matches are omitted.
-
-- Packets can include complete small configuration and text files found by lexical search even when the symbol index has no file entry. Delivered text is checked against the published and current file, stays within the existing source limit, and remains protected during CLI source continuation.
-
-- Python function and method source includes directly attached decorators, so test parameterization and other declaration settings stay with the inspected callable. Calls in decorator arguments are attributed to their enclosing function. Existing indexes rebuild once on their next refresh.
-
-- Rust function and method source includes attached attributes, keeping test cases and platform conditions with the inspected declaration. Existing Rust indexes rebuild once on their next refresh.
-
-- Rust functions that call macros no longer appear as duplicate definitions. Refreshing existing Rust indexes also updates affected symbol IDs; bookmarks migrate with sufficient prior evidence, and unresolved bookmarks retain their comments and previous anchors.
-
-- CLI query-based symbol, call-graph, exploration and bookmark commands initialize the required retrieval runtime, avoiding failures caused by the default local profile. ID-based navigation remains available from the Core index.
-
-- Retrieval refreshes account for incremental vector work followed by a full rebuild, avoiding a timing-report error after fallback completes.
-
-- Tiny packet plans retain the additional free-query probes you supply when a multi-sentence question adds supplemental retrieval views.
-
-- Multi-project stdio refuses an exact `--cache-dir` override. To use one retained cache, bind stdio to its `--project`; multi-project requests use separate per-project caches.
-
-- Root-symbol MCP resources return bounded, complete JSON pages with remaining counts and continuation links. Custom resource clients must read the versioned page object’s `symbols` array instead of a bare array and follow `continuation_uri` for the remaining symbols.
-
-- Packet continuation labels show available source paths, symbol names and exact requested ranges to help you choose a follow-up.
-
-- Packet continuations accept the returned request patch directly, including fields that clear the previous selection.
-
-- Fresh sessions retain the existing index when source symlinks have unchanged verified content, keeping continuations tied to that index.
-
-- Source continuations choose context within the complete response limit before adding a requested page; previously served source stays intact.
-
-- Managed tools can refresh once after a content check catches a delayed filesystem notification, within the original call deadline. Source-backed reads still refuse stale bytes; retained graph results remain labelled historical.
-
-- Packet retrieval considers matching source when an ordinary question includes example values absent from the code. Explicit search queries retain their quoted-term requirements.
-- Lexical search treats fenced configuration examples as context while preserving inline quoted entity requirements.
-- Packet JSON uses compact formatting when indentation would exceed its byte limit, preserving source evidence and publication metadata within the same limit.
-- Graph indexing no longer initializes optional embedding transport to report its result. Retrieval readiness remains unobserved until you request retrieval status or a full retrieval operation.
-- Symbol source excerpts retain complete lines and report unread bytes. A bounded follow-up advances to the next unread line in the same verified index.
-- Windows runtime setup and startup work from long installation paths, including Codex's managed plugin-data directories.
-
-- Child-symbol lists retain distinct declarations with the same name, so you can navigate each declaration in a file.
-- Search reports retrieval deadlines and cancellations while retaining located matches, so you can see when additional matches may exist.
-- Repository-text search reports when scan limits or skipped oversized files leave source uninspected, so missing matches do not appear exhaustive.
-- Go method graphs distinguish exported and unexported members, including Unicode names, so helper methods no longer appear public merely because their receiver is exported. Existing Go indexes need a [full core refresh](docs/users/troubleshooting.md#parser-corrections-after-an-upgrade) to apply this correction.
-- Packet continuation offers up to eight distinct follow-up actions, so multiple gaps for the same target no longer crowd out another choice.
-- Search can consider its full candidate window when you request more results; the packet's 16-candidate budget no longer cuts ordinary search short.
-- Packet continuations skip source reads that cannot fit the excerpt limit, while preserving file locations for navigation.
+- `codestory-cli setup` installs removable shell instructions for Codex, Claude Code, Cursor, OpenCode and Antigravity. Windows supports long installation paths. MCP clients can opt into three read-only tools, `find`, `refs` and `read`.
+- Refresh existing indexes to pick up the parser and function lookup changes. Go indexes need a [full core refresh](docs/users/troubleshooting.md#parser-corrections-after-an-upgrade). Some symbol IDs change. Bookmarks migrate when the old reference can be verified. Otherwise they retain their comments and prior locations.
+- Graph-only indexing can run without starting the embedding engine. Ordinary refresh restores semantic search after a core-only update. Readable files stay searchable when another file cannot be decoded or parsed completely. Coverage identifies gaps.
+- CodeStory keeps a consistent snapshot during legacy cache migration and reuses unchanged verified symlinks. Managed requests can refresh once when a file notification arrives late. Stale source is refused. Historical graph results are marked.
+- Query-based commands prepare the retrieval engine when needed. ID navigation still works with the core index. Deadlines and cancellations no longer suggest rebuilding search data.
+- Custom clients should accept publication stamp schema 5 and evidence schema 3. Root-symbol resources now return a page object with `symbols` and `continuation_uri`. Multi-project stdio uses separate caches. To supply an exact `--cache-dir`, bind stdio to a single `--project`.
 
 ## 0.17.7
 

@@ -1,22 +1,15 @@
 # CodeStory
 
-**A local code map your coding agent can trust.**
-
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/rust-2024-orange)](Cargo.toml)
 
-CodeStory gives coding agents a durable understanding of the repository in
-front of them: files, symbols, call paths, routes, snippets, and search evidence.
-Answers stay tied to source locations, and incomplete coverage is reported as a
-gap instead of being filled with guesses.
+CodeStory keeps a local map of your repository so a fresh agent can start
+with the code that matters. Ask where a behavior lives, follow a call to
+its source, or see which tests might be affected by an edit.
 
-```mermaid
-flowchart LR
-    Repo["your repository"] --> Map["local code map"]
-    Question["your question"] --> Agent["coding agent"]
-    Map --> Agent
-    Agent --> Answer["cited answer, change plan, or review context"]
-```
+On an indexed checkout, `cs find --snapshot` shows a few starting points
+whose files still match the index. A fresh plugin session can receive this
+map automatically. [How the map works](docs/users/what-to-expect.md)
 
 The released executable includes CodeRankEmbed Q8 and its accelerator engine.
 There is no service to start, model to fetch separately, port to manage, or
@@ -138,6 +131,10 @@ Surfaces, host differences, and platform support: [User guides](docs/users/READM
 Full routing: [docs/README.md](docs/README.md).
 
 ## Evaluation
+
+[Version 0.18.0](CHANGELOG.md#0180) compares reading a known function with
+the 0.17.7 command on the same source. The agent trials below used earlier
+drafts. They measure the entire task, including work outside CodeStory.
 
 The trial of `codestory-cli setup codex` compared 12 setup sessions with 12
 earlier plain Codex sessions for each repository size. Codex chose to use the
