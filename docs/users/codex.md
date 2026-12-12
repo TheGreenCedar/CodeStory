@@ -13,6 +13,17 @@ instructions. Run the launcher from your repository. Use `--repo` to scope
 instructions to the current Git root and `--remove` at the same scope to remove
 the note. The plugin below adds MCP and broader repository navigation.
 
+### Start a question with source
+
+On macOS or Linux with the default Codex home, you can send one lookup
+straight to Codex CLI. Replace the question with yours. This shares the
+returned source with your configured model for this request.
+
+```sh
+q='Where does the parser handle invalid input?'
+~/.codex/cs find --question "$q" --limit 6 | codex exec --sandbox read-only "$q"
+```
+
 ## Requirements
 
 - One of the [supported platform and accelerator combinations](README.md#platform-summary);

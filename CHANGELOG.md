@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Rerun `codestory-cli setup` for your host to get examples that call its installed launcher even when `cs` is missing from your shell path.
-- When a long function matches `cs find --question`, the excerpt now favors a complete branch or group of statements that fits the reply, so you can see which condition leads to a result.
+- When a long function matches `cs find --question`, the excerpt now favors a complete branch or group of statements that fits the reply, so you can see which condition leads to a result. Before indexing, an exact code name can now bring up its declaration and body ahead of places that only mention it.
 
 ## 0.18.0
 

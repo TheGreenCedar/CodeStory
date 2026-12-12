@@ -12,6 +12,14 @@ fn word_boundary(c: char) -> bool {
     !c.is_alphanumeric() && c != '_'
 }
 
+pub(super) fn literal_names(question: &str) -> impl Iterator<Item = &str> {
+    question.split(word_boundary).filter(|s| {
+        *s == question.trim()
+            || s.contains('_')
+            || (s.chars().any(char::is_lowercase) && s.chars().skip(1).any(char::is_uppercase))
+    })
+}
+
 pub fn find_implementations(
     root: &Path,
     storage_path: &Path,
@@ -388,13 +396,7 @@ fn append_witness_lines(
     // Score only visible text. Preserve a literal name even if tokenizing
     // it produces several ordinary words that also occur elsewhere.
     let declared = short_name(name);
-    let names: HashSet<_> = question
-        .split(word_boundary)
-        .filter(|s| {
-            *s == question.trim()
-                || s.contains('_')
-                || (s.chars().any(char::is_lowercase) && s.chars().skip(1).any(char::is_uppercase))
-        })
+    let names: HashSet<_> = literal_names(question)
         .filter(|word| *word != declared)
         .collect();
     let hits: Vec<_> = lines

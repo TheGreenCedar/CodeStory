@@ -2842,7 +2842,7 @@ impl Page<'_> {
                 })
                 .collect::<Vec<_>>(),
             None => (0..lines.len())
-                .filter(|at| starts_declaration(lines[*at]) && opens_block(lines[*at]))
+                .filter(|at| declaration_name(lines[*at]).is_some() && opens_block(lines[*at]))
                 .filter(|at| !lines[*at].trim_start().starts_with("let "))
                 .map(|at| (at, block_end(lines, at)))
                 .filter(|(at, end)| end > at)
@@ -3111,9 +3111,9 @@ fn is_declaration_word(token: &str) -> bool {
     DECLARATION_WORDS.split(' ').any(|word| word == token)
 }
 
-/// Whether a line starts a declaration by the rule `declaration_line` uses:
+/// The name at the start of a declaration, by the rule `declaration_line` uses:
 /// declaration words, each past a `(receiver)` group, lead up to a name.
-fn starts_declaration(line: &str) -> bool {
+fn declaration_name(line: &str) -> Option<&str> {
     let mut rest = line.trim_start();
     let mut declares = false;
     loop {
@@ -3121,7 +3121,7 @@ fn starts_declaration(line: &str) -> bool {
             .find(|ch| !is_declaration_char(ch))
             .unwrap_or(rest.len());
         if !is_declaration_word(&rest[..end]) {
-            return declares && end > 0;
+            return (declares && end > 0).then_some(&rest[..end]);
         }
         declares = true;
         rest = rest[end..].trim_start();

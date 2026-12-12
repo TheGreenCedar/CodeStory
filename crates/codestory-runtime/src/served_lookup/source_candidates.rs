@@ -12,7 +12,10 @@ const RADIUS: usize = 2;
 
 #[derive(Clone, Copy)]
 struct Window {
+    named: bool,
     line: usize,
+    first: usize,
+    end: usize,
     exact: u32,
     nearby: u32,
 }
@@ -45,6 +48,9 @@ pub(super) fn live_candidates(
     let canonical_root = root.canonicalize().map_err(|err| {
         ApiError::invalid_argument(format!("Could not resolve the project: {err}"))
     })?;
+    // A plain word in prose ("value", "cache") is weak evidence, even
+    // when a local declaration happens to use it.
+    let names: HashSet<_> = super::investigation::literal_names(question).collect();
     let mut files = Vec::new();
     let mut storage = Vec::new();
     let mut frequency = [0usize; TERM_LIMIT];
@@ -86,15 +92,16 @@ pub(super) fn live_candidates(
         };
         bytes += text.len();
         read += 1;
-        let masks = text
-            .lines()
+        let lines = text.lines().collect::<Vec<_>>();
+        let masks = lines
+            .iter()
             .map(|line| tokens(line, &terms))
             .collect::<Vec<_>>();
         let present = masks.iter().fold(0, |all, mask| all | mask);
         for (offset, count) in frequency.iter_mut().enumerate() {
             *count += usize::from(present & (1 << offset) != 0);
         }
-        let windows = ranked_windows(&masks);
+        let windows = ranked_windows(&masks, &lines, &names);
         if !windows.is_empty() {
             files.push(CandidateFile {
                 hash: sha256_hex(text.as_bytes()),
@@ -121,6 +128,7 @@ pub(super) fn live_candidates(
         let priority =
             score(window.nearby) + score(window.exact) + score(file.path_terms & window.nearby);
         (
+            !window.named,
             Reverse(priority),
             Reverse(window.nearby.count_ones()),
             &file.path,
@@ -145,8 +153,7 @@ pub(super) fn live_candidates(
             continue;
         };
         let lines = text.lines().collect::<Vec<_>>();
-        let first = window.line.saturating_sub(RADIUS);
-        let end = (window.line + RADIUS + 1).min(lines.len());
+        let (first, end) = (window.first, window.end);
         let path = printable(&project_path(root, &file.path));
         shown += 1;
         let _ = writeln!(out, "{shown}. {path}:{}-{end}", first + 1);
@@ -206,30 +213,55 @@ pub(super) fn load_live<'a>(
     std::str::from_utf8(bytes).ok()
 }
 
-fn ranked_windows(masks: &[u32]) -> Vec<Window> {
+fn ranked_windows(masks: &[u32], lines: &[&str], names: &HashSet<&str>) -> Vec<Window> {
     let mut best: Vec<Window> = Vec::new();
     let key = |window: &Window| {
         (
+            window.named,
             window.nearby.count_ones(),
             window.exact.count_ones(),
             Reverse(window.line),
         )
     };
-    for (line, &exact) in masks.iter().enumerate().filter(|(_, exact)| **exact != 0) {
-        let span = line.saturating_sub(RADIUS)..(line + RADIUS + 1).min(masks.len());
-        let nearby = masks[span].iter().fold(0, |all, mask| all | mask);
+    for (line, (&exact, source)) in masks.iter().zip(lines).enumerate() {
+        if exact == 0 {
+            continue;
+        }
+        let mut first = line.saturating_sub(RADIUS);
+        let mut end = (line + RADIUS + 1).min(lines.len());
+        let nearby = masks[first..end].iter().fold(0, |all, mask| all | mask);
+        let named = !names.is_empty()
+            && source.contains('(')
+            && declaration_name(source).is_some_and(|name| names.contains(name));
+        if named {
+            let bounded = &lines[..(line + APPROXIMATE_LINE_CAP).min(lines.len())];
+            let last = block_end(bounded, line);
+            if last > line {
+                first = line;
+                if line > 0 && lines[line - 1].trim_start().starts_with('@') {
+                    first -= 1;
+                }
+                end = last + 1;
+            }
+        }
         let next = Window {
+            named,
             line,
+            first,
+            end,
             exact,
             nearby,
         };
+        // Compare the ranges actually displayed. A recursive call inside
+        // the selected body must not use a second result slot.
+        let overlaps = |old: &Window| old.first < end && first < old.end;
         if best
             .iter()
-            .any(|old| old.line.abs_diff(line) <= RADIUS * 2 && key(old) >= key(&next))
+            .any(|old| overlaps(old) && key(old) >= key(&next))
         {
             continue;
         }
-        best.retain(|old| old.line.abs_diff(line) > RADIUS * 2);
+        best.retain(|old| !overlaps(old));
         best.push(next);
         best.sort_unstable_by_key(|window| Reverse(key(window)));
         best.truncate(WINDOWS_PER_FILE);
@@ -326,6 +358,67 @@ fn visit_words(text: &str, mut visit: impl FnMut(&str)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_live_declaration_beats_repeated_mentions_before_indexing() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::write(root.join("active_limit.md"), "active_limit() sets a cap.\n").unwrap();
+        std::fs::write(
+            root.join("policy.py"),
+            "def active_limit(n):\n    if n < 0:\n        raise ValueError()\n    if n == 0:\n        return 42\n    return n\n",
+        )
+        .unwrap();
+        let lookup =
+            |lines| live_candidates(root, "where is active_limit?", &[], 1, lines, 7_500).unwrap();
+        let full = lookup(Some(10));
+        assert!(full.contains("1. policy.py:1-6"), "{full}");
+        assert!(full.contains("5:         return 42"), "{full}");
+        let short = lookup(Some(1));
+        assert!(short.contains("1: def active_limit(n):"), "{short}");
+        assert!(!short.contains("raise ValueError"));
+        assert!(!lookup(None).contains("def active_limit"));
+
+        std::fs::write(root.join("example.py"), "def cap(): pass\n").unwrap();
+        let prose = live_candidates(root, "what sets a cap?", &[], 1, Some(10), 7500).unwrap();
+        assert!(prose.contains("active_limit.md"), "{prose}");
+    }
+
+    #[test]
+    fn live_candidates_use_the_ranges_they_show() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let lookup = |q, limit| live_candidates(root, q, &[], limit, Some(60), 7500).unwrap();
+        std::fs::write(
+            root.join("policy.py"),
+            "def active_limit(n):\n    return 42\ndef allowed_items(n):\n    if n:\n        return 0\n    return allowed_items(n)\n",
+        ).unwrap();
+        let both = lookup("How do active_limit and allowed_items interact?", 2);
+        assert!(
+            both.contains("def active_limit") && both.contains("def allowed_items"),
+            "{both}"
+        );
+
+        std::fs::write(root.join("test.py"), "assert allowed_items(1) == 0\n").unwrap();
+        std::fs::write(
+            root.join("policy.py"),
+            "def allowed_items(n):\n    if n:\n        return 0\n    if n < 2:\n        return 1\n    return allowed_items(n)\n",
+        ).unwrap();
+        let recursive = lookup("allowed_items", 2);
+        assert!(
+            recursive.contains("test.py") && recursive.matches("6:     return").count() == 1,
+            "{recursive}"
+        );
+
+        std::fs::write(root.join("guide.md"), "type parseToken to see options.").unwrap();
+        std::fs::write(
+            root.join("Parser.java"),
+            "public Token parseToken(String input) {\n    return validate(input);\n}\n",
+        )
+        .unwrap();
+        let prose = lookup("Where does parseToken validate input?", 1);
+        assert!(prose.contains("Parser.java"), "{prose}");
+    }
 
     #[test]
     fn rare_nearby_terms_locate_unindexed_config_with_scope_and_byte_limits() {
