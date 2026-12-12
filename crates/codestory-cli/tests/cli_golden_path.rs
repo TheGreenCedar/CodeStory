@@ -498,6 +498,20 @@ fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
         !changed.contains("Middle") && !changed.contains("scratch.go"),
         "{changed}"
     );
+    // A directory full of generic matches must not crowd out a related test.
+    for i in 0..96 {
+        fs::write(root.join(format!("autodelay{i}_test.go")), "// Delay\n").unwrap();
+    }
+    fs::write(root.join("a_cutoff_test.go"), "// Cutoff\n").unwrap();
+    let crowded = lookup(&["refs", "--changed"]);
+    assert!(
+        crowded
+            .split_once("delay_test.go:3")
+            .is_some_and(|(_, rest)| rest.contains("a_cutoff_test.go:1")),
+        "{crowded}"
+    );
+    let excluded = lookup(&["refs", "--changed", "--file-glob", "!delay_test.go"]);
+    assert!(!excluded.contains("delay_test.go"), "{excluded}");
     let capped = lookup(&["refs", "--changed", "--max-bytes", "95"]);
     assert!(capped.len() <= 95 && capped.contains("omitted"), "{capped}");
     fs::write(

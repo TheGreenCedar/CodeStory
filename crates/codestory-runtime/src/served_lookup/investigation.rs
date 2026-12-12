@@ -473,6 +473,7 @@ pub fn changed_relationships(
         let mut remaining = body_lines.unwrap_or(0);
         let mut follow = None;
         let mut changed_names = BTreeSet::new();
+        let mut modules = BTreeSet::new();
         for edit in edits.files {
             let path = printable(&project_path(root, &root.join(&edit.path)));
             let _ = writeln!(out, "== {path}");
@@ -585,15 +586,22 @@ pub fn changed_relationships(
                         continue;
                     }
                 };
-                changed_names.extend(show_changed_callers(
-                    &mut out, root, index, file_id, ranges, source, limit,
-                ));
+                let names =
+                    show_changed_callers(&mut out, root, index, file_id, ranges, source, limit);
+                if !names.is_empty() {
+                    for path in [&edit.before_path, &edit.path] {
+                        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                            modules.insert(test_name_key(stem));
+                        }
+                    }
+                    changed_names.extend(names);
+                }
             } else {
                 out.push_str("No complete index; bindings unavailable.\n");
             }
         }
         if !changed_names.is_empty() {
-            append_test_mentions(&mut out, root, file_globs, &changed_names, limit);
+            append_test_mentions(&mut out, root, file_globs, &changed_names, &modules, limit);
         }
         lookup_reply(out, max_bytes, index.as_ref(), &[follow.as_deref()])
     }))
@@ -722,6 +730,12 @@ fn show_changed_callers(
     names
 }
 
+// In filenames, underscores separate words just like dots and dashes.
+// Match "set_test" to "set" without giving "asset_test" the same priority.
+fn test_name_key(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
 /// Dynamic test frameworks often leave no call edge. A literal in a live
 /// test is a place to inspect, never a claim that the check passed or failed.
 fn append_test_mentions(
@@ -729,6 +743,7 @@ fn append_test_mentions(
     root: &Path,
     globs: &[String],
     names: &BTreeSet<String>,
+    modules: &BTreeSet<String>,
     limit: usize,
 ) {
     let Ok(files) = live_walk(root, globs) else {
@@ -737,24 +752,31 @@ fn append_test_mentions(
     let Ok(canonical) = root.canonicalize() else {
         return;
     };
+    let symbols: Vec<_> = names.iter().map(|s| test_name_key(s)).collect();
     let mut tests = Vec::new();
-    let mut file_count = 0;
     let mut bounded_scan = false;
-    for path in files.take(4097) {
-        file_count += 1;
-        if file_count > 4096 || tests.len() == 64 {
+    for (i, path) in files.enumerate() {
+        if i == 4096 {
             bounded_scan = true;
             break;
         }
         let relative = path.strip_prefix(root).unwrap_or(&path);
         if codestory_store::FileRole::classify_path(relative) == codestory_store::FileRole::Test {
-            tests.push(path);
+            // Rank filenames before spending the read budget. Only a match in
+            // the live test body can provide evidence about a changed name.
+            let stem = test_name_key(&path.file_stem().unwrap_or_default().to_string_lossy());
+            let matches = |name: &String| word_offset(&stem, name).is_some();
+            let module_match = modules.iter().any(matches);
+            let symbol_match = symbols.iter().any(matches);
+            tests.push((!module_match, !symbol_match, path));
         }
     }
-    tests.sort();
+    const MAX_TEST_FILES: usize = 64;
+    bounded_scan |= tests.len() > MAX_TEST_FILES;
+    tests.sort_unstable();
     let mut bytes = Vec::new();
     let mut count = 0;
-    for path in tests {
+    for (_, _, path) in tests.into_iter().take(MAX_TEST_FILES) {
         let Some(text) =
             super::source_candidates::load_live(&canonical, &path, 128 * 1024, &mut bytes)
         else {

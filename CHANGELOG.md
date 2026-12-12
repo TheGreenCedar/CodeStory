@@ -9,7 +9,7 @@
 New plugin sessions open without a generic repository tour or a required skill read. Ask for a map with `cs find --snapshot` when you need one. It checks indexed files against your checkout and shows starting points, calls and possible tests without storing chat history.
 
 - Describe a behavior with `cs find --question "Where are retry delays calculated?"`. If you have a file and line or a diff, include it to start there. The reply distinguishes indexed calls from text matches.
-- After an edit, `cs refs --changed` connects tracked changes to functions, callers and possible tests. It tells you which side of the edit matches the index.
+- After an edit, `cs refs --changed` connects tracked changes to functions and callers. It checks tests named after the changed file or function first and shows where they mention it. It tells you which side of the edit matches the index.
 - Use `cs read path::Symbol` for numbered source. Batch several names or locations in one `read` or `refs` request. File filters narrow searches without exposing ignored files.
 
 ### Read a function without guessing its length
