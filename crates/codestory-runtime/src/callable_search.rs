@@ -183,7 +183,9 @@ fn verify_file(
         return None;
     }
     let (absolute, relative) = contained(root, &info.path)?;
-    if relative != hit.path {
+    if relative != hit.path
+        || !crate::served_lookup::discoverable_path(root, &absolute, Path::new(&relative))
+    {
         return None;
     }
     let read = read_file_text_limited(&absolute, hit.file_bytes);
@@ -607,18 +609,18 @@ fn populate_file(
             invalid += 1;
             continue;
         }
-        let key = (definition.start_line, end_line);
-        let current = unique.entry(key).or_insert((first, last, definition));
-        if last - first > current.1 - current.0 {
-            *current = (first, last, definition);
-        }
+        // Multiple nodes can describe one declaration. Siblings and nested
+        // callables can share every line while occupying distinct byte ranges.
+        unique
+            .entry((first, last))
+            .or_insert((definition, end_line));
     }
     writer.file_status(file.id, partial, false, invalid)?;
     if unique.is_empty() {
         return Ok(());
     }
     writer.file(file.id, &relative, &hash, contents.len())?;
-    for ((start_line, end_line), (first, last, definition)) in unique {
+    for ((first, last), (definition, end_line)) in unique {
         if cancelled() {
             bail!("callable index build cancelled");
         }
@@ -628,7 +630,7 @@ fn populate_file(
                 node_id: definition.node_id,
                 file_id: file.id,
                 name: &definition.name,
-                start_line,
+                start_line: definition.start_line,
                 end_line,
                 start_byte: first as u32,
                 end_byte: last as u32,
@@ -666,6 +668,42 @@ mod tests {
             || false,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn callable_search_keeps_same_line_overloads_at_distinct_byte_ranges() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let storage = cache.path().join("codestory.db");
+        let source = "void named(int) {} void named(float) {}\n";
+        fs::write(root.join("lib.cpp"), source).unwrap();
+        let controller = AppController::new_with_config(crate::test_sidecar_runtime_from_env());
+        controller
+            .open_project_summary_with_storage_path(root.to_path_buf(), storage.clone())
+            .unwrap();
+        controller
+            .run_indexing_blocking_without_runtime_refresh(IndexMode::Full)
+            .unwrap();
+        let store = Store::open_observational(&storage).unwrap();
+        let snapshot = store.read_snapshot().unwrap();
+        let result = query(
+            snapshot.storage(),
+            &storage,
+            root,
+            "named",
+            10,
+            |_| true,
+            || false,
+        )
+        .unwrap();
+        let mut bodies = result
+            .hits
+            .iter()
+            .map(|hit| &source[hit.start_byte as usize..hit.end_byte as usize])
+            .collect::<Vec<_>>();
+        bodies.sort_unstable();
+        assert_eq!(bodies, ["void named(float) {}", "void named(int) {}"]);
     }
 
     #[test]
@@ -707,6 +745,11 @@ mod tests {
         let scoped = current_query(&storage, root, question, |path| path == "secondary.rs");
         assert_eq!(scoped.hits[0].path, "secondary.rs");
         assert!(!scoped.refresh_recommended);
+
+        fs::write(root.join(".ignore"), "lib.rs\n").unwrap();
+        let admitted = current_query(&storage, root, question, |_| true);
+        assert_eq!(admitted.hits[0].path, "secondary.rs");
+        fs::write(root.join(".ignore"), "").unwrap();
         // No definition shape or source range changes with this edit.
         fs::write(&primary, source.replace("amberSignal", "blackSignal")).unwrap();
         let stale = current_query(&storage, root, question, |path| path == "lib.rs");
@@ -806,7 +849,30 @@ mod tests {
             codestory_contracts::api::IncrementalPlanProbeOutcomeDto::ShortCircuited
         );
 
-        fs::rename(&overlay, cache.path().join("overlay-backup")).unwrap();
+        // A v2 overlay can silently lack same-line siblings. It must be replaced
+        // on refresh even when its ownership and tables are otherwise valid.
+        let backup = cache.path().join("overlay-backup");
+        fs::rename(&overlay, &backup).unwrap();
+        fs::write(&overlay, fs::read(&backup).unwrap()).unwrap();
+        rusqlite::Connection::open(&overlay)
+            .unwrap()
+            .execute_batch("UPDATE meta SET version=2")
+            .unwrap();
+        assert!(current_query(&storage, root, "report checksum", |_| true).refresh_recommended);
+        assert!(
+            refresh()
+                .incremental_plan_probe
+                .unwrap()
+                .skipped_search_state_rebuild
+        );
+        assert_eq!(
+            current_query(&storage, root, "report checksum", |_| true)
+                .hits
+                .len(),
+            1
+        );
+
+        fs::rename(&overlay, cache.path().join("upgraded-overlay")).unwrap();
         fs::write(&primary, fs::read(saved).unwrap()).unwrap();
         rusqlite::Connection::open(&primary)
             .unwrap()

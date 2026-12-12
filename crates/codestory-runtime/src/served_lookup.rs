@@ -42,8 +42,11 @@ use std::rc::Rc;
 mod explicit_source;
 mod investigation;
 mod mention_witnesses;
+mod snapshot;
 mod source_candidates;
+pub(crate) use explicit_source::discoverable_path;
 pub use investigation::{changed_relationships, find_implementations};
+pub use snapshot::repository_snapshot;
 
 /// Hit lines one `find` or `refs` reply lists before it switches to counts.
 pub const DEFAULT_LIMIT: usize = 150;
@@ -342,12 +345,7 @@ fn relationship_reply(
         let mut seen = HashSet::new();
         let mut out = String::new();
         let mut remaining = limit;
-        let mut bodies = RelationshipBodies {
-            remaining: body_lines.unwrap_or(0),
-            printed: Printed::default(),
-            max_bytes,
-            follow_ups: RelationshipFollowUps::default(),
-        };
+        let mut bodies = RelationshipBodies::new(body_lines, max_bytes);
         for selector in selectors {
             let _ = writeln!(out, "== {}", printable(selector));
             let found = if let Some((path, target)) = relationship_selector(root, selector) {
@@ -449,7 +447,19 @@ fn relationship_file_target(
         return None;
     };
     let text = String::from_utf8_lossy(&bytes);
-    let (mark, definitions) = index.map_or(("", None), |index| index.serve(&file));
+    relationship_definition(out, index, &file, target, Some((bodies, &text)))
+}
+
+/// Only a unique declaration can seed a relationship. Questions have already
+/// displayed the requested live source, so only refs needs the fallback.
+fn relationship_definition(
+    out: &mut String,
+    index: Option<&mut Index<'_>>,
+    file: &LiveFile,
+    target: Target<'_>,
+    fallback: Option<(&mut RelationshipBodies, &str)>,
+) -> Option<NodeId> {
+    let (mark, definitions) = index.map_or(("", None), |index| index.serve(file));
     let candidates = definitions
         .as_ref()
         .map_or_else(Vec::new, |defs| match target {
@@ -499,11 +509,22 @@ fn relationship_file_target(
         out,
         "relationships unavailable: no verified declaration{mark}"
     );
-    bodies.live_selection(out, &file.path, &text, target);
+    if let Some((bodies, text)) = fallback {
+        bodies.live_selection(out, &file.path, text, target);
+    }
     None
 }
 
 impl RelationshipBodies {
+    fn new(body_lines: Option<usize>, max_bytes: usize) -> Self {
+        Self {
+            remaining: body_lines.unwrap_or(0),
+            printed: Printed::default(),
+            max_bytes,
+            follow_ups: RelationshipFollowUps::default(),
+        }
+    }
+
     fn live_selection(&mut self, out: &mut String, path: &str, text: &str, target: Target<'_>) {
         let lines = text.lines().collect::<Vec<_>>();
         let count = lines.len() as u32;
@@ -635,6 +656,7 @@ fn list_relationships(
     }
     let mut opened = Vec::new();
     let mut opened_ids = HashSet::new();
+    let mut call_lines = HashMap::new();
     let mut queue = VecDeque::new();
     for &id in roots {
         if let Some(definition) = index.locate(root, id) {
@@ -649,12 +671,25 @@ fn list_relationships(
     let mut sites = 0;
     let mut unavailable = 0;
     let mut excluded = 0;
+    let mut truncated = false;
     'traverse: while let Some((id, follow)) = queue.pop_front() {
         if visited.contains(&(id, Follow::Both)) || !visited.insert((id, follow)) {
             continue;
         }
         let mut edges = Vec::new();
-        if follow != Follow::Callers {
+        if index.implicit {
+            let Ok(batch) = index.store.get_bounded_raw_incident_edges(id, 96) else {
+                unavailable += 1;
+                continue;
+            };
+            truncated |= batch.truncated;
+            edges = batch.edges;
+            edges.retain(|edge| {
+                edge.kind == EdgeKind::CALL
+                    && ((follow != Follow::Callers && edge.effective_source() == id)
+                        || (follow != Follow::Callees && edge.effective_target() == id))
+            });
+        } else if follow != Follow::Callers {
             edges = index
                 .store
                 .get_outgoing_edges_for_node_id(
@@ -668,7 +703,7 @@ fn list_relationships(
                     Vec::new()
                 });
         }
-        if follow != Follow::Callees {
+        if !index.implicit && follow != Follow::Callees {
             edges.extend(
                 index
                     .store
@@ -684,7 +719,14 @@ fn list_relationships(
                     }),
             );
         }
-        edges.sort_by_key(|edge| (edge.effective_source() != id, edge.line, edge.id.0));
+        edges.sort_by_key(|edge| {
+            let outgoing = edge.effective_source() == id;
+            (
+                if index.implicit { outgoing } else { !outgoing },
+                edge.line,
+                edge.id.0,
+            )
+        });
         for edge in edges {
             if !seen_edges.insert(edge.id) {
                 continue;
@@ -729,6 +771,7 @@ fn list_relationships(
                 break 'traverse;
             }
             bodies.follow_ups.remember_source(source.path(), line);
+            call_lines.entry(source_id).or_insert(line);
             if sites == 0 {
                 out.push_str(
                     "pinned index call bindings (caller and callee files match the index). Other binding inputs may have changed.\n",
@@ -775,6 +818,9 @@ fn list_relationships(
             out.push_str(follow_up);
         }
     }
+    if truncated {
+        out.push_str("Call search was bounded. Additional sites may exist.\n");
+    }
     if excluded != 0 {
         let _ = writeln!(out, "{excluded} call edge(s) excluded by --file-glob");
     }
@@ -789,12 +835,40 @@ fn list_relationships(
         let last = decl.last;
         let qualified = &decl.definition().qualified;
         let path = decl.path();
-        let cost = (last + 1 - first) as usize;
-        if cost > bodies.remaining || cost > WHOLE_USED_LINES as usize || !decl.note.is_empty() {
+        let mut gaps = bodies.printed.unprinted_ranges(path, first, last);
+        let cost = gaps
+            .iter()
+            .map(|(start, end)| (end + 1 - start) as usize)
+            .sum::<usize>();
+        let whole = if index.implicit && roots.contains(&decl.definition().id) {
+            WHOLE_DECLARATION_LINES
+        } else {
+            WHOLE_USED_LINES
+        };
+        if cost > bodies.remaining || cost > whole as usize || !decl.note.is_empty() {
             let _ = write!(out, "{}", decl.pointer());
-            continue;
+            if !index.implicit || bodies.remaining == 0 || !decl.note.is_empty() {
+                continue;
+            }
+            // Keep context for an explicit location or its caller even when
+            // the entire declaration would not fit.
+            let focus = bodies
+                .printed
+                .0
+                .get(path)
+                .and_then(|ranges| {
+                    ranges
+                        .iter()
+                        .map(|&(start, _)| start)
+                        .find(|line| (first..=last).contains(line))
+                })
+                .or_else(|| call_lines.get(&decl.definition().id).copied());
+            let Some(line) = focus else { continue };
+            let radius = DECLARATION_WINDOW.min(((bodies.remaining - 1) / 2) as u32);
+            let (low, high) = window_around(line, radius, first, last);
+            gaps = bodies.printed.unprinted_ranges(path, low, high);
         }
-        for (start, end) in bodies.printed.unprinted_ranges(path, first, last) {
+        for (start, end) in gaps {
             let _ = writeln!(out, "== {path}:{start}-{end} {qualified}");
             for row in start..=end {
                 let _ = writeln!(out, "{row}: {}", bounded(lines[row as usize - 1]));
@@ -930,6 +1004,16 @@ struct LiveFile {
 }
 
 impl LiveFile {
+    fn from_bytes(root: &Path, absolute: PathBuf, bytes: &[u8]) -> Self {
+        Self {
+            path: project_path(root, &absolute),
+            absolute,
+            sha256: sha256_hex(bytes),
+            hit_lines: Vec::new(),
+            kept: Vec::new(),
+        }
+    }
+
     fn rows(&self) -> impl Iterator<Item = Row<'_>> {
         self.kept.iter().map(|(line, code)| Row {
             line: *line,
@@ -1183,13 +1267,7 @@ fn open_live(root: &Path, absolute: PathBuf) -> Option<(LiveFile, Vec<u8>)> {
     if !read_live_text(&absolute, &mut bytes) {
         return None;
     }
-    let file = LiveFile {
-        path: project_path(root, &absolute),
-        absolute,
-        sha256: sha256_hex(&bytes),
-        hit_lines: Vec::new(),
-        kept: Vec::new(),
-    };
+    let file = LiveFile::from_bytes(root, absolute, &bytes);
     Some((file, bytes))
 }
 
@@ -1277,6 +1355,8 @@ impl Located {
 struct Index<'a> {
     store: &'a Store,
     scope: Option<&'a ignore::overrides::Override>,
+    /// A prose question may only open files admitted by ordinary discovery.
+    implicit: bool,
     refresh_recommended: bool,
     /// What was served for a path, and the hash of the bytes it was served for.
     served: HashMap<PathBuf, (String, Served)>,
@@ -1309,6 +1389,7 @@ impl<'a> Index<'a> {
         Self {
             store,
             scope,
+            implicit: false,
             refresh_recommended: false,
             served: HashMap::new(),
             opened: HashMap::new(),
@@ -1373,7 +1454,9 @@ impl<'a> Index<'a> {
             self.refresh_recommended = true;
             return None;
         };
-        if !in_scope(self.scope, &relative) {
+        if !in_scope(self.scope, &relative)
+            || (self.implicit && !explicit_source::discoverable_path(root, &absolute, &relative))
+        {
             return None;
         }
         let Some((file, bytes)) = open_live(root, absolute) else {

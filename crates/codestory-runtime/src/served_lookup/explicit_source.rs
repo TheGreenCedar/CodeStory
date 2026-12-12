@@ -1,5 +1,5 @@
-//! Exact coordinates in a question. These are live source observations, outside
-//! the implementation ranking and without authority over call bindings.
+//! Exact coordinates in a question. Only current coordinates can seed
+//! relationships, and only after the index verifies the observed bytes.
 
 use super::*;
 use codestory_indexer::qualified_callable::{CallableOwner, qualified_callable_lines};
@@ -20,7 +20,8 @@ const PATH_ENTRIES: usize = 4_096;
 pub(super) struct ExplicitReply {
     pub text: String,
     pub locations: usize,
-    pub source_lines: usize,
+    pub bodies: RelationshipBodies,
+    targets: Vec<Location>,
 }
 
 struct Location {
@@ -28,6 +29,68 @@ struct Location {
     text: String,
     lines: RangeInclusive<u32>,
     label: &'static str,
+    current_point: bool,
+}
+
+impl ExplicitReply {
+    /// Ranking on a supplied path mostly rediscovers the file. Keep any
+    /// independent subject from the surrounding prose for the remaining slots.
+    pub(super) fn additional_question(&self, question: &str) -> String {
+        let mut prose = question.to_owned();
+        for (token, _) in cited_tokens(question) {
+            if let Some((path, Target::Line(line) | Target::Range(line, _))) = parse_selector(token)
+                && self.targets.iter().any(|location| {
+                    location.path == path.trim_start_matches("./") && location.lines.contains(&line)
+                })
+            {
+                prose = prose.replace(token, " ");
+            }
+        }
+        if !prose
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .any(|part| !part.trim().is_empty())
+            && source_candidates::question_terms(&prose)
+                .keys()
+                .all(|term| {
+                    matches!(
+                        term.as_str(),
+                        "its"
+                            | "explain"
+                            | "inspect"
+                            | "show"
+                            | "caller"
+                            | "callee"
+                            | "call"
+                            | "reference"
+                    )
+                })
+        {
+            return String::new();
+        }
+        prose
+    }
+
+    pub(super) fn relationship_roots(
+        &self,
+        root: &Path,
+        index: &mut Index<'_>,
+        out: &mut String,
+    ) -> Vec<NodeId> {
+        let mut roots = Vec::new();
+        for location in &self.targets {
+            let file =
+                LiveFile::from_bytes(root, root.join(&location.path), location.text.as_bytes());
+            let target = Target::Line(*location.lines.start());
+            if let Some(id) = relationship_definition(out, Some(index), &file, target, None)
+                && !roots.contains(&id)
+            {
+                roots.push(id);
+            }
+        }
+        roots
+    }
 }
 
 pub(super) fn render(
@@ -38,22 +101,20 @@ pub(super) fn render(
     body_lines: Option<usize>,
     max_bytes: usize,
 ) -> ExplicitReply {
-    // Keep room for ordinary question results, even when the supplied coordinates
-    // match. The overall reply applies the original request's limits again.
+    // Reserve room for ordinary results after excerpts, but never shorten
+    // a single requested source line that fits in the reply.
     let limit_bytes = if max_bytes == 0 {
         DEFAULT_MAX_BYTES
     } else {
         max_bytes
     };
-    let cap = (limit_bytes / 3).clamp(128, 2_500).min(limit_bytes);
+    let excerpt_cap = (limit_bytes / 3).clamp(128, 2_500).min(limit_bytes);
     let mut reply = ExplicitReply {
         text: String::new(),
         locations: 0,
-        source_lines: 0,
+        bodies: RelationshipBodies::new(body_lines, max_bytes),
+        targets: Vec::new(),
     };
-    if cap < 128 {
-        return reply;
-    }
     let (prose, diffs) = split_question(question);
     let mut unique = BTreeSet::new();
     let cap_locations = max_locations.min(MAX_LOCATIONS);
@@ -86,7 +147,6 @@ pub(super) fn render(
     if locations.len() < cap_locations && !names.is_empty() {
         locations.extend(qualified_locations(root, scope, &names));
     }
-    let mut printed = Printed::default();
     let mut budget = body_lines.unwrap_or(0).min(MAX_SOURCE_LINES as usize);
     let mut emitted = BTreeSet::new();
     for location in locations {
@@ -98,31 +158,63 @@ pub(super) fn render(
             continue;
         }
         let path = printable(&location.path);
-        let header = format!("{path}:{first}-{last} ({})\n", location.label);
-        if reply.text.len() + header.len() + 40 > cap {
+        let cap = if location.current_point {
+            limit_bytes
+        } else {
+            excerpt_cap
+        };
+        let prefix = if location.current_point { "== " } else { "" };
+        let mut header = format!("{prefix}{path}:{first}-{last} ({})\n", location.label);
+        let row = (location.current_point && budget > 0).then(|| {
+            let line = location
+                .text
+                .lines()
+                .nth(first as usize - 1)
+                .unwrap_or_default();
+            format!("{first}: {}\n", printable(line))
+        });
+        let row_bytes = row.as_ref().map_or(0, String::len);
+        if reply.text.len() + header.len() + row_bytes > cap && location.current_point {
+            header = format!("{path}:{first}\n");
+        }
+        if reply.text.len() + header.len() > cap {
             break;
         }
-        if reply.locations == 0 {
-            reply
-                .text
-                .push_str("Explicit locations in current source:\n");
+        const INTRO: &str = "Explicit locations in current source:\n";
+        if reply.locations == 0 && INTRO.len() + header.len() + row_bytes <= cap {
+            reply.text.push_str(INTRO);
         }
         reply.text.push_str(&header);
         if budget > 0 {
-            let lines = location.text.lines().collect::<Vec<_>>();
             let before = budget;
-            Page {
-                path: &path,
-                lines: &lines,
-                printed: &mut printed,
-                max_bytes: cap,
+            if let Some(row) = row {
+                if reply.text.len() + row.len() <= cap {
+                    reply.text.push_str(&row);
+                    reply.bodies.printed.add(&path, first, first);
+                    budget -= 1;
+                } else if reply.text.len() < cap {
+                    reply
+                        .text
+                        .push_str(&bound_reply(row, cap - reply.text.len(), &[]));
+                }
+            } else {
+                let lines = location.text.lines().collect::<Vec<_>>();
+                Page {
+                    path: &path,
+                    lines: &lines,
+                    printed: &mut reply.bodies.printed,
+                    max_bytes: cap,
+                }
+                .block(&mut reply.text, &mut budget, first, last, "", "");
             }
-            .block(&mut reply.text, &mut budget, first, last, "", "");
-            reply.source_lines += before - budget;
+            reply.bodies.remaining -= before - budget;
+        }
+        if location.current_point {
+            reply.targets.push(location);
         }
         reply.locations += 1;
     }
-    reply.text = bound_reply(reply.text, cap, &[]);
+    reply.text = bound_reply(reply.text, limit_bytes, &[]);
     reply
 }
 
@@ -186,6 +278,7 @@ fn read_path(
     root: &Path,
     scope: Option<&ignore::overrides::Override>,
     path: &str,
+    limit: usize,
 ) -> Option<(String, String)> {
     if !path_spelling(path) || path.chars().any(char::is_control) {
         return None;
@@ -200,7 +293,7 @@ fn read_path(
     }
     let mut buffer = Vec::new();
     let canonical_root = root.canonicalize().ok()?;
-    let text = source_candidates::load_live(&canonical_root, &absolute, FILE_BYTES, &mut buffer)?;
+    let text = source_candidates::load_live(&canonical_root, &absolute, limit, &mut buffer)?;
     if codestory_indexer::structural::is_structural_candidate_path(&absolute)
         && !codestory_indexer::structural::is_structural_source_text(text.as_bytes())
     {
@@ -212,7 +305,7 @@ fn read_path(
 /// Use the ordinary ignore stack for implicit reads, with the walk confined
 /// to the requested file and its ancestors. Count sibling directory entries
 /// first because the ignore iterator skips unmatched entries before yielding.
-fn discoverable_path(root: &Path, absolute: &Path, relative: &Path) -> bool {
+pub(crate) fn discoverable_path(root: &Path, absolute: &Path, relative: &Path) -> bool {
     let depth = relative.components().count();
     if depth == 0
         || depth > PATH_DEPTH
@@ -263,7 +356,7 @@ fn explicit_path(
     if matches!(target, Target::Symbol(_)) {
         return None;
     }
-    let (path, text) = read_path(root, scope, path)?;
+    let (path, text) = read_path(root, scope, path, MAX_FILE_BYTES as usize)?;
     let count = text.lines().count() as u32;
     let (first, last) = match target {
         Target::File => (1, count.min(8)),
@@ -279,6 +372,7 @@ fn explicit_path(
         text,
         lines: first..=last,
         label: "supplied path",
+        current_point: matches!(target, Target::Line(_) | Target::Range(_, _)) && first == last,
     })
 }
 
@@ -335,7 +429,7 @@ fn qualified_locations(
         if let Some(module) = &name.module {
             let module = module.join("/");
             for path in [format!("{module}.py"), format!("{module}/__init__.py")] {
-                if let Some((relative, text)) = read_path(root, scope, &path) {
+                if let Some((relative, text)) = read_path(root, scope, &path, FILE_BYTES) {
                     record_declarations(&mut found[i], &relative, &text, name);
                 }
             }
@@ -373,6 +467,7 @@ fn record_declarations(
             text: text.to_owned(),
             lines: line..=line,
             label: "qualified declaration",
+            current_point: true,
         });
         if found.len() > 1 {
             break;
@@ -477,7 +572,7 @@ fn diff_locations(
             {
                 return None;
             }
-            let (relative, text) = read_path(root, scope, path)?;
+            let (relative, text) = read_path(root, scope, path, FILE_BYTES)?;
             file = Some((relative, text));
         } else if let Some(hunk) = header.strip_prefix("@@ -") {
             if locations.len() == MAX_HUNKS {
@@ -522,6 +617,7 @@ fn diff_locations(
                 text: text.clone(),
                 lines: first..=last,
                 label: "diff before side",
+                current_point: false,
             });
         } else if !header.is_empty() && !header.starts_with("index ") {
             return None;
@@ -533,4 +629,34 @@ fn diff_locations(
 fn hunk_range(encoded: &str) -> Option<(u32, u32)> {
     let (first, count) = encoded.split_once(',').unwrap_or((encoded, "1"));
     Some((first.parse().ok()?, count.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserve_long_requested_line_even_when_only_a_compact_header_fits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = format!("// {}", "é".repeat(1400));
+        let padding = "// more code\n".repeat(16_000);
+        std::fs::write(
+            root.join("code.rs"),
+            format!("fn run() {{\n{source}\n}}\n{padding}"),
+        )
+        .unwrap();
+        let question = "Explain `code.rs:2` and its callers";
+        let expected = format!("code.rs:2\n2: {source}\n");
+        let reply = render(root, None, question, 1, Some(1), expected.len());
+        assert_eq!(reply.text, expected);
+        assert_eq!(reply.bodies.remaining, 0);
+        assert!(reply.additional_question(question).is_empty());
+        let mixed = reply.additional_question("Locate `code.rs:2` and `RetryDelay`");
+        assert!(mixed.contains("RetryDelay") && !mixed.contains("code.rs"));
+        for cap in [1, 10, 33, 120, expected.len() - 1] {
+            let reply = render(root, None, question, 1, Some(1), cap);
+            assert!(reply.text.len() <= cap && !reply.text.contains('é'));
+        }
+    }
 }

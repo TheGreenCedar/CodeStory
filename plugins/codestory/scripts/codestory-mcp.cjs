@@ -2870,7 +2870,8 @@ async function resolveManagedCli(dataDir, version, warnings, options = {}) {
   }
   const versionDir = path.join(dataDir, 'codestory-cli', version);
   if (fs.existsSync(versionDir)) {
-    const existing = verifyPublishedManagedCli(versionDir, version, target);
+    const existing = verifyPublishedManagedCli(versionDir, version, target,
+      (cli) => probeResolvedCli(cli, { timeout: options.probeTimeoutMs }));
     if (existing.verified) return existing.resolved;
     warnings.push(`managed_cli_verification_failed:${existing.reason}`);
   }
@@ -2912,6 +2913,9 @@ async function resolveCli(options = {}) {
   const devReceipt = validateDevCliReceipt(pluginRoot, {
     expectedPluginVersion: version,
     expectedCliVersion: managedVersion,
+    probeVersion: options.probeTimeoutMs
+      ? (cliPath) => probeResolvedCli({ path: cliPath }, { timeout: options.probeTimeoutMs })
+      : undefined,
   });
   if (process.env.CODESTORY_CLI && devReceipt.state !== 'absent') {
     const reason = 'codestory_dev_cli_ambiguous_override';
@@ -3120,7 +3124,8 @@ function probeResolvedCli(resolved, options = {}) {
   const result = spawnCli(resolved.path, ['--version'], {
     encoding: 'utf8',
     env,
-    timeout: cliVersionProbeTimeoutMs,
+    timeout: options.timeout ?? cliVersionProbeTimeoutMs,
+    ...(options.timeout ? { killSignal: 'SIGKILL', maxBuffer: 8192 } : {}),
     windowsHide: true,
   });
   const output = `${result.stdout || ''}\n${result.stderr || ''}`;
@@ -4629,20 +4634,24 @@ const lookupMatchOptions = {
 const focusedLookupLimits = {
   properties: { limit: { maximum: 20 }, max_bytes: { minimum: 1, maximum: 16_000 } },
 };
+const focusedFindSelectors = [{ required: ['question'] }, { required: ['snapshot'] }];
 const leanTools = [
   {
     name: 'find',
-    description: 'Find literal matches, list matching paths, or locate an implementation from a question.',
+    description: 'Find literal matches, list paths, locate an implementation from a question, or get a repository snapshot.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['project'],
       properties: {
         project: lookupString, terms: lookupStrings, question: lookupString,
+        snapshot: { type: 'boolean', enum: [true] },
         max_bytes: lookupBytes, ...lookupMatchOptions,
       },
-      not: { required: ['terms', 'question'] },
-      anyOf: [{ not: { required: ['question'] } }, focusedLookupLimits],
+      anyOf: [
+        { not: { anyOf: focusedFindSelectors } },
+        { oneOf: focusedFindSelectors, not: { required: ['terms'] }, ...focusedLookupLimits },
+      ],
     },
     annotations: { readOnlyHint: true },
   },
@@ -4849,6 +4858,25 @@ async function runLookupRefreshWorker() {
   runLookupRefresh(parameters);
 }
 
+// Startup can read an existing install, but must never provision or schedule refresh.
+async function sessionSnapshot(project) {
+  if (process.env.CODESTORY_CLI || !selectExplicitProject(project).ok) return null;
+  const data = pluginDataDir();
+  if (data && !path.isAbsolute(data)) return null;
+  const timeout = 500;
+  const resolved = await resolveCli({ provision: false, probeTimeoutMs: timeout });
+  if (!resolved.path || !resolved.manifestPath) return null;
+  const limit = 1200;
+  const result = spawnCodeStoryCliSync(resolved.path, [
+    'find', '--snapshot', '--project', project, '--max-bytes', String(limit), '--lookup-status',
+  ], { cwd: project, timeout, killSignal: 'SIGKILL', maxBuffer: 8192, windowsHide: true, encoding: 'utf8' });
+  if (result.error || result.status !== 0) return null;
+  const reply = JSON.parse(result.stdout);
+  if (typeof reply?.refresh_recommended !== 'boolean' || typeof reply.text !== 'string'
+      || !reply.text.startsWith('Repository snapshot') || Buffer.byteLength(reply.text) > limit) return null;
+  return reply.text.trimEnd();
+}
+
 function runLookup(cli, project, command, args) {
   const requestedAt = Date.now();
   const separator = args.indexOf('--');
@@ -4865,7 +4893,7 @@ function runLookup(cli, project, command, args) {
   if (typeof reply?.text !== 'string' || typeof reply?.refresh_recommended !== 'boolean') {
     return { status: 1, stderr: 'CodeStory lookup returned an incompatible reply. Use the matching CLI.\n' };
   }
-  if (reply.refresh_recommended) {
+  if (reply.refresh_recommended && !(command === 'find' && flags.includes('--snapshot'))) {
     const focused = command === 'find' && flags.some((argument) =>
       argument === '--question' || argument.startsWith('--question='));
     refreshLookupIndex(cli, project, pluginDataDir(), focused, requestedAt);
@@ -4890,6 +4918,7 @@ function leanLookupResult(tool, args, currentStatus, runtime) {
   if (args.limit !== undefined) options.push('--limit', String(args.limit));
   if (args.no_bodies === true) options.push('--no-bodies');
   if (args.question !== undefined) options.push(`--question=${args.question}`);
+  if (args.snapshot === true) options.push('--snapshot');
   if (args.changed === true) options.push('--changed');
   const positional = args.terms || args.selectors || args.targets || (args.name === undefined ? [] : [args.name]);
   if (positional.length > 0) options.push('--', ...positional);
@@ -5701,6 +5730,7 @@ if (require.main === module) {
 } else {
   module.exports = {
     resolveCli,
+    sessionSnapshot,
     runLookup,
     runPacket,
     _test: {

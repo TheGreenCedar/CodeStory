@@ -11,7 +11,7 @@ case "${1-}" in
     exec @CODESTORY_CLI@ "$@"
     ;;
   *)
-    printf '%s\n' 'Usage: cs find TERM... or --question QUESTION | cs refs TARGET... or --changed | cs read SELECTOR... | cs packet --question QUESTION'
+    printf '%s\n' 'Usage: cs find TERM... or --question QUESTION or --snapshot | cs refs TARGET... or --changed | cs read SELECTOR... | cs packet --question QUESTION'
     exit 2
     ;;
 esac

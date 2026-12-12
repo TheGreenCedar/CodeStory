@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- New sessions can reuse the checkout’s existing index. `cs find --snapshot` shows a few starting points and calls whose files still match. A question with a file and line can include the enclosing function and callers in the same reply.
+- Implementation search now keeps separate functions written on one line. Refresh an older index to pick up those definitions.
+
 - Search for an implementation by describing what it does with `cs find --question`. Include a file and line number or a matching diff to start with the source you named. Use `cs refs --changed` to see which tracked edits affect indexed functions and where other code calls them. Shell users can request broader evidence with `cs packet --question` once full retrieval is ready.
 
 - `find`, `refs` and `read` return numbered source from the current checkout. Batch names or source locations in `refs` or `read`, scope `find` and `refs` with a file glob, and bound the full lookup text in bytes. Call links identify what the pinned index resolved.

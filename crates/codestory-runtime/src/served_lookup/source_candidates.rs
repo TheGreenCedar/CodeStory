@@ -40,10 +40,8 @@ pub(super) fn live_candidates(
     }
     // Count visited directories as well as files so a sparse glob also has
     // a work limit. Match the ordinary live walk's ignore configuration.
-    let mut walk = walk_live_source(root);
-    if let Some(scope) = lookup_scope(root, file_globs)? {
-        walk.overrides(scope);
-    }
+    let walk = walk_live_source(root);
+    let scope = lookup_scope(root, file_globs)?;
     let canonical_root = root.canonicalize().map_err(|err| {
         ApiError::invalid_argument(format!("Could not resolve the project: {err}"))
     })?;
@@ -64,7 +62,13 @@ pub(super) fn live_candidates(
             skipped += 1;
             continue;
         };
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+        // Globs can narrow an implicit read, never re-include ignored source.
+        if !entry.file_type().is_some_and(|kind| kind.is_file())
+            || !entry
+                .path()
+                .strip_prefix(root)
+                .is_ok_and(|path| in_scope(scope.as_ref(), path))
+        {
             continue;
         }
         examined += 1;
@@ -240,7 +244,7 @@ fn ranked_windows(masks: &[u32]) -> Vec<Window> {
     best
 }
 
-fn question_terms(question: &str) -> HashMap<String, u32> {
+pub(super) fn question_terms(question: &str) -> HashMap<String, u32> {
     let mut terms = HashMap::new();
     visit_words(question, |word| {
         let term = normalized(word);
@@ -362,6 +366,10 @@ mod tests {
         let compact = live_candidates(root, question, &scope, 1, None, 7_500).unwrap();
         assert!(compact.contains("settings/default.yml:1-1"), "{compact}");
         assert!(!compact.contains("retry_policy") && !compact.contains("region.toml"));
+
+        let ignored =
+            live_candidates(root, question, &["ignored.env".into()], 1, Some(10), 7_500).unwrap();
+        assert!(!ignored.contains("CAFÉ_RETRY_DELAYS"), "{ignored}");
 
         for cap in [1, 3, 45, 120, 250] {
             let reply = live_candidates(root, question, &[], 1, Some(10), cap).unwrap();

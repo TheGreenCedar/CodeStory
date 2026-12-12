@@ -28,7 +28,15 @@ fn focused_lookup_limit(limit: Option<usize>, max_bytes: usize) -> Result<usize>
 
 pub(super) fn run_find(cmd: FindCommand) -> Result<()> {
     let runtime = RuntimeContext::new_inspect_only(&cmd.project)?;
-    let reply = if let Some(question) = cmd.question {
+    let reply = if cmd.snapshot {
+        served_lookup::repository_snapshot(
+            &runtime.project_root,
+            &runtime.storage_path,
+            &cmd.file_globs,
+            focused_lookup_limit(cmd.limit, cmd.bodies.max_bytes)?,
+            cmd.bodies.max_bytes,
+        )
+    } else if let Some(question) = cmd.question {
         anyhow::ensure!(!question.trim().is_empty(), "--question must contain text");
         let limit = focused_lookup_limit(cmd.limit, cmd.bodies.max_bytes)?;
         served_lookup::find_implementations(

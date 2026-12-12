@@ -14,7 +14,7 @@ function projectRoot() {
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!['find', 'refs', 'read', 'packet'].includes(command)) {
-    process.stdout.write('Usage: cs find TERM...|--question QUESTION | cs refs TARGET...|--changed | cs read SELECTOR... | cs packet --question QUESTION\n');
+    process.stdout.write('Usage: cs find TERM...|--question QUESTION|--snapshot | cs refs TARGET...|--changed | cs read SELECTOR... | cs packet --question QUESTION\n');
     return command && !['-h', '--help'].includes(command) ? 2 : 0;
   }
   const forwarded = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;

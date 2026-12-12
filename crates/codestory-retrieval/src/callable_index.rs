@@ -9,7 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const CALLABLE_INDEX_FILE: &str = "callable-lexical.sqlite3";
-const SCHEMA_VERSION: i32 = 2;
+// v2 kept just one callable per line range, losing same-line definitions.
+const SCHEMA_VERSION: i32 = 3;
 const MAX_QUERY_BYTES: usize = 16_384;
 const MAX_QUERY_TERMS: usize = 256;
 const MAX_QUERY_POSTINGS: usize = 1_500_000;
@@ -308,7 +309,11 @@ fn open_connection(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
-fn read_binding(connection: &Connection, generation: &str, run: &str) -> Result<(usize, Coverage)> {
+fn read_binding(
+    connection: &Connection,
+    generation: &str,
+    run: &str,
+) -> Result<(i32, usize, Coverage)> {
     let (version, stored_generation, stored_run, total_terms, coverage) = connection.query_row(
         "SELECT version,generation,run,terms,documents,partial_files,omitted_files,omitted_definitions FROM meta",
         [], |row| Ok((row.get::<_, i32>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, read_size(row, 3)?, Coverage {
@@ -316,17 +321,18 @@ fn read_binding(connection: &Connection, generation: &str, run: &str) -> Result<
             omitted_definitions: read_size(row, 7)?,
         })),
     )?;
-    if version != SCHEMA_VERSION || stored_generation != generation || stored_run != run {
+    if stored_generation != generation || stored_run != run {
         bail!("callable index does not belong to the selected core generation");
     }
-    Ok((total_terms, coverage))
+    Ok((version, total_terms, coverage))
 }
 
 /// Ownership proof for this optional cache even when another table is damaged.
 pub fn has_generation_binding(path: &Path, generation: &str, run: &str) -> bool {
     open_connection(path)
         .and_then(|connection| read_binding(&connection, generation, run))
-        .is_ok()
+        // A v2 overlay is still ours to replace, but cannot be read or inherited.
+        .is_ok_and(|(version, _, _)| matches!(version, 2 | SCHEMA_VERSION))
 }
 
 /// Seal and publish a separately staged, fully bound callable repair.
@@ -349,7 +355,10 @@ pub fn publish_staged(
 
 pub fn open(path: &Path, generation: &str, run: &str) -> Result<Reader> {
     let connection = open_connection(path)?;
-    let (total_terms, coverage) = read_binding(&connection, generation, run)?;
+    let (version, total_terms, coverage) = read_binding(&connection, generation, run)?;
+    if version != SCHEMA_VERSION {
+        bail!("incompatible callable index version {version}");
+    }
     // Prepare without reading postings so an incomplete cache can be rebuilt on the next index.
     connection.prepare(
         "SELECT s.id,s.path,s.checksum,s.bytes,d.id,d.node_id,d.name,d.start_line,d.end_line,

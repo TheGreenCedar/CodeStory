@@ -4,7 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { access, chmod, copyFile, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -1872,7 +1872,8 @@ test("lean launcher keeps its read-only catalog from cold startup and the shell 
         appendFileSync(${JSON.stringify(lookupLog)}, JSON.stringify(args) + "\\n");
         const refresh = args[0] === "refs";
         console.log(JSON.stringify({
-          text: refresh ? "verified selector result\\n" : "no index; text matches only\\n",
+          text: args.includes("--snapshot") ? "Repository snapshot\\n"
+            : refresh ? "verified selector result\\n" : "no index; text matches only\\n",
           refresh_recommended: refresh,
         }));
       }
@@ -1895,6 +1896,13 @@ test("lean launcher keeps its read-only catalog from cold startup and the shell 
       { name: "find", arguments: { project, terms: ["retry"], question } },
       { name: "find", arguments: { project, question, limit: 21 } },
       { name: "find", arguments: { project, question, max_bytes: 0 } },
+      { name: "find", arguments: { project, snapshot: false } },
+      { name: "find", arguments: { project, snapshot: true, terms: ["retry"] } },
+      { name: "find", arguments: { project, snapshot: true, question } },
+      { name: "find", arguments: { project, snapshot: true, limit: 21 } },
+      { name: "find", arguments: { project, snapshot: true, limit: 0 } },
+      { name: "find", arguments: { project, snapshot: true, max_bytes: 0 } },
+      { name: "find", arguments: { project, snapshot: true, max_bytes: 16001 } },
       { name: "refs", arguments: { project, changed: true, targets: ["test"] } },
       { name: "refs", arguments: { project, changed: false } },
     ];
@@ -1911,7 +1919,10 @@ test("lean launcher keeps its read-only catalog from cold startup and the shell 
       send(7, "tools/call", { name: "refs", arguments: {
         project, changed: true, file_globs: ["**/*.rs"], limit: 3,
       } }),
-      ...invalid.map((params, offset) => send(8 + offset, "tools/call", params)),
+      send(8, "tools/call", { name: "find", arguments: {
+        project, snapshot: true, file_globs: ["src/**"], limit: 20, max_bytes: 16000, no_bodies: true,
+      } }),
+      ...invalid.map((params, offset) => send(9 + offset, "tools/call", params)),
     ].map((frame) => JSON.stringify(frame)).join("\n") + "\n";
     const request = (runtime) => {
       const result = spawnSync(process.execPath, [launcher], {
@@ -1948,18 +1959,23 @@ test("lean launcher keeps its read-only catalog from cold startup and the shell 
     assert.equal(cold.get(7).result.isError, true);
     assert.equal(warm.get(6).result.content[0].text, "no index; text matches only\n");
     assert.equal(warm.get(7).result.content[0].text, "verified selector result\n");
-    for (const offset of invalid.keys()) assert.equal(warm.get(8 + offset).error.code, -32602);
+    assert.equal(cold.get(8).result.isError, true);
+    assert.equal(warm.get(8).result.content[0].text, "Repository snapshot\n");
+    for (const offset of invalid.keys()) assert.equal(warm.get(9 + offset).error.code, -32602);
     for (let i = 0; i < 40 && !fs.existsSync(refreshLog); i++) await delay(25);
     assert.deepEqual(JSON.parse(await readFile(refreshLog, "utf8")).slice(3), ["--format", "json", "--refresh", "auto", "--core-only"]);
 
     const commands = (await readFile(lookupLog, "utf8")).trim().split("\n").map(JSON.parse);
-    assert.deepEqual(commands.map(([command]) => command), ["find", "refs", "find", "refs"]);
+    assert.deepEqual(commands.map(([command]) => command), ["find", "refs", "find", "refs", "find"]);
     assert.ok(commands.every((args) => args.includes("--lookup-status")));
     assert.deepEqual(commands[1].slice(-3), ["--", "lib.rs::test", "lib.rs:9"]);
     assert.deepEqual(commands[2].slice(4), [
       "--file-glob=src/**", "--max-bytes", "1200", "--limit", "2", "--no-bodies", `--question=${question}`,
     ]);
     assert.deepEqual(commands[3].slice(4), ["--file-glob=**/*.rs", "--limit", "3", "--changed"]);
+    assert.deepEqual(commands[4].slice(4), [
+      "--file-glob=src/**", "--max-bytes", "16000", "--limit", "20", "--no-bodies", "--snapshot",
+    ]);
 
     const release = join(project, "release");
     await writeReleaseFixture(release, version, (destination) => copyFile(cli, destination));
@@ -2071,6 +2087,10 @@ test("shared background refresh serializes real child exits and persists bounded
     };
 
     await writeFile(mode, "hold");
+    const passive = spawnSync(process.execPath, [standalone, "find", "--snapshot"],
+      { cwd: project, env, encoding: "utf8", timeout: 5000 });
+    assert.equal(passive.stdout, "live reply\n");
+    assert.ok(!fs.existsSync(join(data, "lookup-index")), "a snapshot must not queue an index refresh");
     lookup(project);
     await waitForPath(log);
     lookup(project, true);
@@ -7893,7 +7913,7 @@ test("startup hook records active project without runtime bootstrap", async () =
     assert.equal(
       fs.existsSync(sentinelMarker),
       false,
-      "startup hook must not invoke the CLI",
+      "startup hook must not invoke an unverified override",
     );
     const output = JSON.parse(result.stdout);
     const context = output.hookSpecificOutput.additionalContext;
@@ -9250,6 +9270,66 @@ function runHookProcess(script, input, env) {
 function runCodexHook(input, env) {
   return runHookProcess(join(pluginRoot, "hooks", "codestory-activate.cjs"), input, env);
 }
+
+test("fresh sessions read one bounded snapshot from a verified install without starting refresh", async () => {
+  const home = await mkdtemp(join(tmpdir(), "codestory-session-snapshot-"));
+  try {
+    const data = join(home, "data");
+    const cwd = join(home, "example project");
+    const log = join(home, "calls.jsonl");
+    const version = launcherTest.pinnedCliVersion();
+    const dir = join(data, "codestory-cli", version);
+    const env = {
+      PLUGIN_DATA: data, CODESTORY_CLI: "", CODESTORY_HOOK_DISABLE_RUNTIME: "",
+      CODESTORY_PLUGIN_RELEASE_DIR: join(home, "missing"), CODESTORY_PLUGIN_RELEASE_BASE_URL: "",
+    };
+    const start = { hook_event_name: "SessionStart", source: "startup", cwd };
+    const context = (input, overrides = {}) =>
+      runCodexHook(input, { ...env, ...overrides }).hookSpecificOutput.additionalContext;
+    await mkdir(cwd);
+    const fallback = context(start);
+    assert.match(fallback, /codestory-grounding/u);
+    assert.equal(fs.existsSync(dir), false);
+    await mkdir(dir, { recursive: true });
+    const cli = await writeNodeCli(dir, `
+      const args = process.argv.slice(2);
+      require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+      if (args[0] === "--version") console.log("codestory-cli ${version}");
+      else console.log(process.env.TEST_SNAPSHOT);
+    `);
+    const sha = createHash("sha256").update(await readFile(cli)).digest("hex");
+    const manifest = explicitPackageManifest(version, basename(cli), sha);
+    await writeFile(join(dir, "manifest.json"), JSON.stringify(manifest));
+    const text = "Repository snapshot\nsrc/lib.rs";
+    const valid = { TEST_SNAPSHOT: JSON.stringify({ text, refresh_recommended: true }) };
+    for (const input of [
+      { cwd, source: "startup" }, { ...start, cwd: "." }, { ...start, cwd: undefined },
+      { ...start, cwd: join(home, "missing") }, { hook_event_name: "SessionStart", cwd },
+      ...["resume", "compact", "clear"].map((source) => ({ ...start, source })),
+    ]) assert.equal(context(input, valid), fallback);
+    assert.equal(context(start, { ...valid, CODESTORY_HOOK_DISABLE_RUNTIME: "1" }), fallback);
+    assert.equal(fs.existsSync(log), false);
+    const snapshot = context(start, valid);
+    assert.ok(snapshot.includes(text), snapshot);
+    assert.match(snapshot, /codestory-grounding/u);
+    assert.deepEqual((await readFile(log, "utf8")).trim().split("\n").map(JSON.parse), [
+      ["--version"],
+      ["find", "--snapshot", "--project", cwd, "--max-bytes", "1200", "--lookup-status"],
+    ]);
+    assert.equal(fs.existsSync(join(data, "lookup-index")), false);
+    for (const TEST_SNAPSHOT of [
+      "bad json", JSON.stringify({ text }),
+      JSON.stringify({ text: "no index", refresh_recommended: true }),
+      JSON.stringify({ text: text + "é".repeat(600), refresh_recommended: false }),
+    ]) assert.equal(context(start, { TEST_SNAPSHOT }), fallback);
+    await rm(log);
+    await writeFile(join(dir, "manifest.json"), JSON.stringify({ ...manifest, sha256: "f".repeat(64) }));
+    assert.equal(context(start, valid), fallback);
+    assert.equal(fs.existsSync(log), false);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 test("session hooks inject one bounded contract and prompt hooks stay silent", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "codestory-hook-reinject-"));

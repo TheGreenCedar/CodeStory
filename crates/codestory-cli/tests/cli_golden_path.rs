@@ -240,6 +240,135 @@ fn index_lookup_fixture(workspace: &Path, cache_dir: &Path) {
 }
 
 #[test]
+fn investigation_snapshot_reuses_only_discoverable_unchanged_source() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    run_git(root, &["init", "-q"]);
+    fs::write(
+        root.join("go.mod"),
+        "module example.test/fresh\n\ngo 1.20\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("main.go"),
+        "package main\nfunc main() { Schedule() }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("queue.go"),
+        "package main\nfunc Schedule() { /* private note */ }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("queue_test.go"),
+        "package main\nfunc TestQueue() { Schedule() }\n",
+    )
+    .unwrap();
+    let second = format!(
+        "package main\nfunc batch() {{\n    Schedule()\n{}    Schedule() // second batch\n}}\n",
+        "    // work\n".repeat(90)
+    );
+    fs::write(root.join("batch.go"), second).unwrap();
+    let snapshot = || run_lookup(root, cache.path(), &["find", "--snapshot"]);
+    assert!(!snapshot().contains("Schedule"));
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    let first = snapshot();
+    assert!(
+        first.starts_with("Repository snapshot")
+            && first.contains("main.go:2 main")
+            && first.contains("-> queue.go:2 Schedule")
+            && first.contains("queue_test.go:2 TestQueue")
+            && !first.contains("private note"),
+        "{first}"
+    );
+    assert_eq!(first, snapshot());
+    let sites = run_lookup(root, cache.path(), &["find", "--question", "queue.go:2"]);
+    assert!(sites.contains("Schedule() // second batch"), "{sites}");
+    let scoped = run_lookup(
+        root,
+        cache.path(),
+        &["find", "--snapshot", "--file-glob", "main.go"],
+    );
+    assert!(
+        scoped.contains("main.go:2 main") && !scoped.contains("Schedule"),
+        "{scoped}"
+    );
+    assert!(
+        run_lookup(
+            root,
+            cache.path(),
+            &["find", "--snapshot", "--max-bytes", "75"]
+        )
+        .len()
+            <= 75
+    );
+    fs::write(root.join(".gitignore"), "queue_test.go\n").unwrap();
+    fs::write(
+        root.join("queue.go"),
+        "package main\nfunc Schedule() { /* private mode */ }\n",
+    )
+    .unwrap();
+    let changed = snapshot();
+    assert!(
+        changed.contains("main.go:2 main")
+            && !changed.contains("Schedule")
+            && !changed.contains("queue_test.go"),
+        "{changed}"
+    );
+    let other = tempdir().unwrap();
+    assert!(!run_lookup(other.path(), cache.path(), &["find", "--snapshot"]).contains("main.go"));
+}
+
+#[test]
+fn investigation_keeps_distinct_same_line_functions() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("lib.rs"),
+        "fn rare_rust() {} fn much_longer_rust() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("lib.js"),
+        "function rare_js() {} function much_longer_js() {}\n",
+    )
+    .unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    for (ext, names) in [
+        ("rs", ["rare_rust", "much_longer_rust"]),
+        ("js", ["rare_js", "much_longer_js"]),
+    ] {
+        let line = format!("lib.{ext}:1");
+        let ambiguous = run_lookup(root, cache.path(), &["find", "--question", &line]);
+        assert!(
+            ambiguous.contains("ambiguous declaration") && !ambiguous.contains(" -> "),
+            "{ambiguous}"
+        );
+        for name in names {
+            let found = run_lookup(
+                root,
+                cache.path(),
+                &["find", "--question", name, "--limit", "1"],
+            );
+            assert!(
+                found.contains(&format!("1. lib.{ext}:1-1 {name}")),
+                "{found}"
+            );
+        }
+    }
+}
+
+#[test]
 fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();
@@ -304,6 +433,22 @@ fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
         "{answer}"
     );
     assert!(answer.contains("Schedule -> Delay"), "{answer}");
+    let location = "Explain `delay.go:4` and its callers";
+    let direct = lookup(&["find", "--question", location, "--limit", "1"]);
+    assert!(
+        direct.contains("4:     return 100")
+            && direct.contains("Schedule -> Delay")
+            && direct.contains("delay_test.go")
+            && !direct.contains("Cutoff"),
+        "{direct}"
+    );
+    let terse = lookup(&["find", "--question", location, "--no-bodies"]);
+    assert!(
+        !terse.contains("return 100")
+            && !terse.contains("return Delay()")
+            && terse.contains("Schedule -> Delay"),
+        "{terse}"
+    );
     let approximate = lookup(&["find", "--question", "retry jitter for RPC", "--limit", "1"]);
     assert!(
         approximate.contains("no matches for RPC")
@@ -326,6 +471,11 @@ fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
     )
     .unwrap();
     fs::write(root.join("scratch.go"), "package scratch\n").unwrap();
+    let live = lookup(&["find", "--question", location, "--limit", "1"]);
+    assert!(
+        live.contains("return 101") && !live.contains("Schedule -> Delay"),
+        "{live}"
+    );
     let changed = lookup(&["refs", "--changed"]);
     assert!(
         changed.contains("+4     return 101") && changed.contains("+8     return 23"),

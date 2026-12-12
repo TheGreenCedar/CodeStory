@@ -5,7 +5,7 @@ if /i "%~1"=="find" goto lookup
 if /i "%~1"=="refs" goto lookup
 if /i "%~1"=="read" goto lookup
 if /i "%~1"=="packet" goto lookup
-echo Usage: cs find TERM... or --question QUESTION / cs refs TARGET... or --changed / cs read SELECTOR... / cs packet --question QUESTION
+echo Usage: cs find TERM... or --question QUESTION or --snapshot / cs refs TARGET... or --changed / cs read SELECTOR... / cs packet --question QUESTION
 exit /b 2
 :lookup
 for /f "delims=" %%G in ('git rev-parse --show-toplevel 2^>nul') do cd /d "%%G"

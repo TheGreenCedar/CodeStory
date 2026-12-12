@@ -1,7 +1,7 @@
 //! Exact source mentions expand focused lookup without implying a call binding.
 
 use super::*;
-use crate::callable_search::{CallableHit, open_generation_index};
+use crate::callable_search::open_generation_index;
 use crate::search_publication::{
     read_search_generation_completion, search_index_path_for_publication,
 };
@@ -24,59 +24,163 @@ pub(super) fn append_mentions(
     storage_path: &Path,
     index: &mut Index<'_>,
     question: &str,
-    hits: &[CallableHit],
-    body_lines: Option<usize>,
+    roots: &[NodeId],
+    printed: Option<&Printed>,
+    lines_left: &mut usize,
     max_bytes: usize,
 ) {
-    let budget = max_bytes.saturating_sub(out.len()).min(max_bytes / 3);
-    if budget < 200 || hits.is_empty() {
+    let budget = if max_bytes == 0 {
+        DEFAULT_MAX_BYTES / 3
+    } else {
+        max_bytes.saturating_sub(out.len()).min(max_bytes / 3)
+    };
+    if budget < 200 || roots.is_empty() {
         return;
     }
     let mut anchors = Vec::new();
-    for hit in hits {
-        let Some(node) = index.store.get_node(hit.node_id).ok().flatten() else {
+    let mut ranges = Vec::new();
+    for &id in roots {
+        let Some(node) = index.store.get_node(id).ok().flatten() else {
             continue;
         };
+        if let (Some(file), Some(start), Some(end)) =
+            (node.file_node_id, node.start_line, node.end_line)
+        {
+            ranges.push((file.0, start, end));
+        }
+        if anchors.len() == 2 {
+            continue;
+        }
         let qualified = node
             .qualified_name
             .as_deref()
             .unwrap_or(&node.serialized_name);
-        if let Some(next) = anchor(&hit.name, qualified)
+        // A concrete declaration supplies its own spelling. Keep unqualified
+        // uses of a short name as text only, including calls through a variable.
+        let next = if printed.is_some() {
+            name_segments(qualified)
+                .last()
+                .filter(|name| name.chars().all(identifier))
+                .map(|name| Anchor {
+                    member: name.to_string(),
+                    qualifier: None,
+                })
+        } else {
+            anchor(qualified, qualified)
+        };
+        if let Some(next) = next
             && !anchors.contains(&next)
         {
             anchors.push(next);
-            if anchors.len() == 2 {
-                break;
-            }
         }
     }
     if anchors.is_empty() {
         return;
     }
-    let Ok(Some(publication)) = index.store.get_complete_index_publication() else {
+    let reader = || {
+        let publication = index.store.get_complete_index_publication().ok()??;
+        let dir = search_index_path_for_publication(storage_path, Some(&publication)).ok()?;
+        read_search_generation_completion(&dir, &publication.generation_id)?;
+        open_generation_index(&dir, &publication).ok()
+    };
+    let Some((_, reader)) = reader() else {
+        if printed.is_some() {
+            out.push_str("Implementation index unavailable for additional text references.\n");
+            index.refresh_recommended = true;
+        }
         return;
     };
-    let Ok(dir) = search_index_path_for_publication(storage_path, Some(&publication)) else {
-        return;
-    };
-    if read_search_generation_completion(&dir, &publication.generation_id).is_none() {
-        return;
+    let coverage = reader.coverage;
+    if printed.is_some()
+        && (coverage.partial_files != 0
+            || coverage.omitted_files != 0
+            || coverage.omitted_definitions != 0)
+    {
+        let _ = writeln!(
+            out,
+            "Coverage: {} partially parsed files, {} omitted files, {} omitted definitions.",
+            coverage.partial_files, coverage.omitted_files, coverage.omitted_definitions
+        );
     }
-    let Ok((_, reader)) = open_generation_index(&dir, &publication) else {
-        return;
-    };
     let specs = anchors
         .iter()
         .map(|anchor| (anchor.member.as_str(), anchor.qualifier.as_deref()))
         .collect::<Vec<_>>();
-    let excluded = hits.iter().map(|hit| hit.node_id).collect::<Vec<_>>();
     let Ok(ranked) =
-        reader.rank_reference_candidates(&specs, question, &excluded, CANDIDATES, |path| {
+        reader.rank_reference_candidates(&specs, question, roots, CANDIDATES, |path| {
             in_scope(index.scope, Path::new(path))
         })
     else {
+        if printed.is_some() {
+            out.push_str("Additional text references unavailable.\n");
+            index.refresh_recommended = true;
+        }
         return;
     };
+    // A known declaration needs use sites. A ranked candidate may own many
+    // sites or none (nested helpers, module-level calls). Read each admitted
+    // file once, including the target itself, and group its exact lines.
+    if let Some(printed) = printed {
+        let mut files = ranges.iter().map(|r| r.0).collect::<Vec<_>>();
+        files.extend(
+            ranked
+                .hits
+                .iter()
+                .filter(|h| h.file_bytes <= VERIFIED_FILE_BYTES)
+                .map(|h| h.file_id),
+        );
+        let mut seen = HashSet::new();
+        let mut bytes_left = VERIFIED_BYTES;
+        let mut matches = String::new();
+        const LABEL: &str = "Text matches only (sample, binding unknown)\n";
+        let show_source = *lines_left > 0;
+        'files: for id in files {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(home) = index.open(root, id) else {
+                continue;
+            };
+            let Some(remaining) = bytes_left.checked_sub(home.text.len() as u64) else {
+                break;
+            };
+            bytes_left = remaining;
+            let path = &home.file.path;
+            let mut first = true;
+            for (offset, line) in home.text.lines().enumerate() {
+                let row = offset as u32 + 1;
+                if printed.has_line(path, row)
+                    || ranges
+                        .iter()
+                        .any(|&(f, start, end)| id == f && (start..=end).contains(&row))
+                    || !anchors.iter().any(|a| exact_reference(line, a).is_some())
+                {
+                    continue;
+                }
+                let mut snippet = String::new();
+                if first || *lines_left == 0 {
+                    let _ = writeln!(snippet, "== {}:{row}", printable(path));
+                }
+                if *lines_left > 0 {
+                    let _ = writeln!(snippet, "{row}: {}", bounded(line));
+                    *lines_left -= 1;
+                }
+                if LABEL.len() + matches.len() + snippet.len() > budget {
+                    break 'files;
+                }
+                matches.push_str(&snippet);
+                first = false;
+                if show_source && *lines_left == 0 {
+                    break 'files;
+                }
+            }
+        }
+        if !matches.is_empty() {
+            out.push_str(LABEL);
+            out.push_str(&matches);
+        }
+        return;
+    }
     let residual = remaining_terms(question, &anchors);
     let mut verified = Vec::new();
     let mut opened = HashSet::new();
@@ -108,10 +212,8 @@ pub(super) fn append_mentions(
         else {
             continue;
         };
-        if hits.iter().any(|hit| {
-            hit.file_id == candidate.file_id
-                && hit.start_line <= candidate.start_line
-                && hit.end_line >= candidate.end_line
+        if ranges.iter().any(|&(file, start, end)| {
+            file == candidate.file_id && start <= candidate.start_line && end >= candidate.end_line
         }) {
             continue;
         }
@@ -140,7 +242,7 @@ pub(super) fn append_mentions(
         String::from("Text references in verified source (call binding unverified):\n");
     let mut excerpts = String::new();
     let mut shown = 0;
-    let mut lines_left = body_lines.unwrap_or(0);
+    let mut lines_left = *lines_left;
     let mut sites = HashSet::new();
     for (_, _, candidate, home, line, spelling) in &verified {
         if shown == WITNESSES {

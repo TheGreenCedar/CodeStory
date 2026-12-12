@@ -1272,6 +1272,12 @@ pub(crate) struct FindCommand {
     pub(crate) terms: Vec<String>,
     #[arg(
         long,
+        conflicts_with_all = ["terms", "question"],
+        help = "Show starting points and call links from this project's index, checked against the current files."
+    )]
+    pub(crate) snapshot: bool,
+    #[arg(
+        long,
         conflicts_with = "terms",
         value_name = "QUESTION",
         help = "Find likely implementations with verified source and relationships instead of matching literal terms."

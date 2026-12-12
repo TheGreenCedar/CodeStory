@@ -19,7 +19,7 @@ pub fn find_implementations(
         ));
     }
     let scope = lookup_scope(root, file_globs)?;
-    let explicit = super::explicit_source::render(
+    let mut explicit = super::explicit_source::render(
         root,
         scope.as_ref(),
         question,
@@ -27,33 +27,76 @@ pub fn find_implementations(
         body_lines,
         max_bytes,
     );
-    let limit = limit - explicit.locations;
-    // A finite budget used up by the prefix must not become the
-    // generic lookup's zero (unlimited) sentinel.
-    if limit == 0 || (max_bytes != 0 && explicit.text.len() == max_bytes) {
-        return Ok(LookupReply {
-            text: explicit.text,
-            refresh_recommended: false,
-        });
-    }
-    let body_lines = body_lines.map(|lines| lines.saturating_sub(explicit.source_lines));
-    let max_bytes = if max_bytes == 0 {
-        0
-    } else {
-        max_bytes - explicit.text.len()
-    };
+    let remaining_hits = limit - explicit.locations;
+    let mut remaining_bytes = max_bytes;
     let (mut reply, live_query) = with_pinned_index(storage_path, |store| {
+        let mut index = store.map(|s| Index::scoped(s, scope.as_ref()));
+        let mut supplemental = None;
+        if let Some(index) = &mut index {
+            index.implicit = true;
+            let mut related = String::new();
+            let roots = explicit.relationship_roots(root, index, &mut related);
+            let mut mentions = String::new();
+            if !roots.is_empty() {
+                list_relationships(
+                    &mut related,
+                    root,
+                    index,
+                    &roots,
+                    limit,
+                    &mut explicit.bodies,
+                );
+                super::mention_witnesses::append_mentions(
+                    &mut mentions,
+                    root,
+                    storage_path,
+                    index,
+                    question,
+                    &roots,
+                    Some(&explicit.bodies.printed),
+                    &mut explicit.bodies.remaining,
+                    max_bytes,
+                );
+            }
+            if !related.is_empty() {
+                supplemental = Some(explicit.additional_question(question));
+            }
+            append_sections(&mut explicit.text, &[&related, &mentions], max_bytes);
+        }
+        // Never turn an exhausted finite budget into the zero (unlimited) sentinel.
+        remaining_bytes = max_bytes.saturating_sub(explicit.text.len());
+        if remaining_hits == 0 && index.is_none() && (max_bytes == 0 || remaining_bytes > 0) {
+            return Ok((
+                lookup_reply(
+                    "No complete index; relationships unavailable.\n".into(),
+                    remaining_bytes,
+                    None,
+                    &[],
+                ),
+                None,
+            ));
+        }
+        let limit = remaining_hits;
+        let body_lines = body_lines.map(|_| explicit.bodies.remaining);
+        let question = supplemental.as_deref().unwrap_or(question);
+        if limit == 0 || question.is_empty() || (max_bytes != 0 && remaining_bytes == 0) {
+            return Ok((
+                lookup_reply(String::new(), max_bytes, index.as_ref(), &[]),
+                None,
+            ));
+        }
+        let max_bytes = remaining_bytes;
         let unavailable = || {
             (LookupReply {
             text: "Implementation index unavailable. Run codestory-cli index --core-only for this project to prepare it.\n".into(),
             refresh_recommended: true,
         }, Some(question.to_owned()))
         };
-        let Some(store) = store else {
+        let Some(mut index) = index else {
             return Ok(unavailable());
         };
         let result = callable_search::query(
-            store,
+            index.store,
             storage_path,
             root,
             question,
@@ -93,7 +136,6 @@ pub fn find_implementations(
             );
         }
         let mut excerpts = String::new();
-        let mut index = Index::scoped(store, scope.as_ref());
         let mut roots = Vec::new();
         let mut first_source = None;
         let line_budget = body_lines.unwrap_or(0);
@@ -186,8 +228,9 @@ pub fn find_implementations(
             storage_path,
             &mut index,
             question,
-            &result.hits,
-            body_lines.map(|n| n / 3),
+            &roots,
+            None,
+            &mut (line_budget / 3),
             max_bytes,
         );
         append_sections(&mut out, &[&excerpts, &related, &mentions], max_bytes);
@@ -197,9 +240,14 @@ pub fn find_implementations(
     })?;
     if let Some(terms) = live_query {
         let live = super::source_candidates::live_candidates(
-            root, &terms, file_globs, limit, body_lines, max_bytes,
+            root,
+            &terms,
+            file_globs,
+            remaining_hits,
+            body_lines.map(|_| explicit.bodies.remaining),
+            remaining_bytes,
         )?;
-        reply.text = bound_reply(format!("{}{live}", reply.text), max_bytes, &[]);
+        reply.text = bound_reply(format!("{}{live}", reply.text), remaining_bytes, &[]);
     }
     if !explicit.text.is_empty() {
         reply.text.insert_str(0, &explicit.text);
