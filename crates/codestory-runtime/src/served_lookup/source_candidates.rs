@@ -290,7 +290,7 @@ fn normalized(word: &str) -> String {
     lower
 }
 
-fn tokens(text: &str, terms: &HashMap<String, u32>) -> u32 {
+pub(super) fn tokens(text: &str, terms: &HashMap<String, u32>) -> u32 {
     let mut matches = 0;
     visit_words(text, |word| {
         matches |= terms.get(&normalized(word)).copied().unwrap_or(0)

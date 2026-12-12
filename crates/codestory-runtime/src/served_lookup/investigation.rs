@@ -139,7 +139,7 @@ pub fn find_implementations(
         let mut roots = Vec::new();
         let mut first_source = None;
         let line_budget = body_lines.unwrap_or(0);
-        let mut remaining = line_budget.div_ceil(3).min(80);
+        let mut remaining = line_budget.div_ceil(3);
         let mut stale = result.stale_candidates;
         for hit in &result.hits {
             let Some(home) = index.open(root, hit.file_id) else {
@@ -173,11 +173,15 @@ pub fn find_implementations(
                 continue;
             }
             let slots = result.hits.len() + 1 - roots.len();
-            let body_budget = remaining.div_ceil(slots).min(26);
-            let mut excerpt = format!("== {path}:{} {}\n", hit.start_line, bounded(&hit.name));
-            remaining -=
-                append_witness_lines(&mut excerpt, question, body, hit.start_line, body_budget);
-            excerpts.push(excerpt);
+            let lines = remaining.div_ceil(slots).min(40).min(body.lines().count());
+            remaining -= lines;
+            excerpts.push(Excerpt {
+                home,
+                bytes: hit.start_byte as usize..hit.end_byte as usize,
+                first: hit.start_line,
+                header: format!("== {path}:{} {}\n", hit.start_line, bounded(&hit.name)),
+                lines,
+            });
         }
         if roots.is_empty() {
             out.push_str("No verified implementation matched the question. Try a literal identifier or file path.\n");
@@ -231,9 +235,29 @@ pub fn find_implementations(
             max_bytes,
         );
         // One long first result must not displace every later declaration.
-        let mut sections: Vec<_> = excerpts.iter().map(String::as_str).collect();
-        sections.extend([related.as_str(), mentions.as_str()]);
-        append_sections(&mut out, &sections, max_bytes);
+        let mut demand: Vec<_> = excerpts.iter().map(Excerpt::demand).collect();
+        demand.extend([related.len(), mentions.len()]);
+        let space = if max_bytes == 0 {
+            usize::MAX
+        } else {
+            max_bytes.saturating_sub(out.len())
+        };
+        let limits = section_limits(space, demand);
+        let start = out.len();
+        let mut shown = 0;
+        for (excerpt, &cap) in excerpts.iter().zip(&limits) {
+            shown += excerpt.append(&mut out, question, cap).saturating_sub(1);
+        }
+        // When splitting the budget leaves only headers, spend the combined
+        // source allowance on the highest ranked location.
+        if shown == 0 && excerpts.len() > 1 && excerpts.iter().any(|e| e.lines > 1) {
+            let mut first = String::new();
+            if excerpts[0].append(&mut first, question, limits[..excerpts.len()].iter().sum()) > 1 {
+                out.truncate(start);
+                out.push_str(&first);
+            }
+        }
+        append_sections(&mut out, &[&related, &mentions], max_bytes);
         let mut reply = lookup_reply(out, max_bytes, Some(&index), &[first_source.as_deref()]);
         reply.refresh_recommended |= result.refresh_recommended || stale > 0;
         Ok((reply, roots.is_empty().then(|| question.to_owned())))
@@ -255,66 +279,189 @@ pub fn find_implementations(
     Ok(reply)
 }
 
-/// Include the signature and lines near the question's strongest literal overlap.
-pub(super) fn append_witness_lines(
+/// Allocate space before choosing the lines. Cutting a rendered prefix here
+/// can drop the very condition or return value that made the excerpt useful.
+struct Excerpt {
+    home: Rc<Verified>,
+    bytes: Range<usize>,
+    first: u32,
+    header: String,
+    lines: usize,
+}
+
+impl Excerpt {
+    fn demand(&self) -> usize {
+        self.header.len() + self.bytes.len() + 12 * self.lines
+    }
+
+    fn append(&self, out: &mut String, question: &str, cap: usize) -> usize {
+        let Some(space) = cap.checked_sub(self.header.len()) else {
+            return 0;
+        };
+        let mut text = String::new();
+        let shown = append_witness_lines(
+            &mut text,
+            question,
+            &self.home,
+            &self.home.text[self.bytes.clone()],
+            self.first,
+            self.lines,
+            space,
+        );
+        if !text.is_empty() {
+            out.push_str(&self.header);
+            out.push_str(&text);
+        }
+        shown
+    }
+}
+
+fn append_witness_lines(
     out: &mut String,
     question: &str,
+    home: &Verified,
     body: &str,
     first: u32,
     budget: usize,
+    bytes: usize,
 ) -> usize {
-    let terms: HashSet<String> = question
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| s.len() >= 3)
-        .map(str::to_lowercase)
-        .collect();
+    use super::source_candidates::{question_terms, tokens};
     let lines: Vec<_> = body.lines().collect();
-    let count = budget.min(lines.len());
-    if count == 0 {
+    if budget == 0 || lines.is_empty() {
         return 0;
     }
-    let focus = lines
-        .iter()
-        .enumerate()
-        .max_by_key(|(i, text)| {
-            let text = text.to_lowercase();
-            (
-                terms
-                    .iter()
-                    .filter(|term| text.contains(term.as_str()))
-                    .map(String::len)
-                    .sum::<usize>(),
-                Reverse(*i),
-            )
-        })
-        .map_or(0, |(index, _)| index);
-    let start = focus.saturating_sub(count / 2).min(lines.len() - count);
-    let mut rows = BTreeSet::from([0usize]);
-    rows.extend(start..start + count - usize::from(start != 0));
-    for &row in &rows {
-        let _ = writeln!(out, "{}: {}", first + row as u32, bounded(lines[row]));
+    let row = |i: usize| format!("{}: {}\n", first + i as u32, bounded(lines[i]));
+    let signature = row(0);
+    if signature.len() > bytes {
+        return 0;
     }
-    rows.len()
+    out.push_str(&signature);
+    let bytes = bytes - signature.len();
+    let count = (budget - 1).min(lines.len() - 1);
+    if count == 0 || bytes == 0 {
+        return 1;
+    }
+    if count == lines.len() - 1 {
+        let full: String = (1..lines.len()).map(row).collect();
+        if full.len() <= bytes {
+            out.push_str(&full);
+            return lines.len();
+        }
+    }
+    let terms = question_terms(question);
+    // Score only visible text. Preserve a literal name even if tokenizing
+    // it produces several ordinary words that also occur elsewhere.
+    let names: HashSet<_> = question
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|s| {
+            *s == question.trim()
+                || s.contains('_')
+                || (s.chars().any(char::is_lowercase) && s.chars().skip(1).any(char::is_uppercase))
+        })
+        .collect();
+    let hits: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            let visible = bounded(line);
+            let literal = !names.is_empty()
+                && visible
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|word| names.contains(word));
+            (literal, tokens(&visible, &terms))
+        })
+        .collect();
+    let focus = (1..lines.len())
+        .max_by_key(|&i| (hits[i].0, hits[i].1.count_ones(), Reverse(i)))
+        .unwrap();
+    let groups = home.statements.get_or_init(|| {
+        codestory_indexer::StatementGroups::parse(&home.file.absolute, &home.text)
+            .unwrap_or_default()
+    });
+    let mut lengths = vec![None; lines.len()];
+    let mut best = None;
+    let last = first + lines.len() as u32 - 1;
+    // Prefer consecutive complete statements with distinct matches. On ties
+    // keep the containing decision instead of its isolated assignment.
+    for group in &groups.0 {
+        for (i, &(start, _)) in group.iter().enumerate() {
+            if start <= first || start > last {
+                continue;
+            }
+            let a = (start - first) as usize;
+            let mut b = a;
+            let mut used = 0;
+            let mut found = 0;
+            let mut literal = false;
+            for &(_, end) in &group[i..] {
+                if end > last || (end - start) as usize >= count {
+                    break;
+                }
+                let next = (end - first) as usize + 1;
+                for j in b..next {
+                    used += *lengths[j].get_or_insert_with(|| row(j).len());
+                    literal |= hits[j].0;
+                    found |= hits[j].1;
+                }
+                b = next;
+                if used > bytes {
+                    break;
+                }
+                let score = (literal, found.count_ones(), b - a, Reverse(a));
+                if (literal || (!hits[focus].0 && found != 0))
+                    && best.as_ref().is_none_or(|(old, _)| score > *old)
+                {
+                    best = Some((score, a..b));
+                }
+            }
+        }
+    }
+    let selected = best.map(|(_, range)| range).unwrap_or_else(|| {
+        // Unsupported grammar or a single oversized statement. Keep a
+        // contiguous window containing the best available line, even on a
+        // short byte budget.
+        let mut a = focus;
+        let mut b = focus;
+        let mut free = bytes;
+        while b - a < count {
+            let left = a > 1 && (b == lines.len() || focus - a < b - focus);
+            let i = if left { a - 1 } else { b };
+            let Some(rest) = free.checked_sub(row(i).len()) else {
+                break;
+            };
+            free = rest;
+            if left {
+                a -= 1;
+            } else {
+                b += 1;
+            }
+        }
+        a..b
+    });
+    let shown = selected.len() + 1;
+    for i in selected {
+        out.push_str(&row(i));
+    }
+    shown
 }
 
 /// Give each source of evidence space; return any spare bytes to longer sections.
-fn append_sections(out: &mut String, sections: &[&str], max_bytes: usize) {
-    if max_bytes == 0 || out.len() + sections.iter().map(|s| s.len()).sum::<usize>() <= max_bytes {
-        for section in sections {
-            out.push_str(section);
-        }
-        return;
-    }
-    let mut available = max_bytes.saturating_sub(out.len());
-    let mut order: Vec<_> = (0..sections.len()).collect();
-    order.sort_by_key(|&i| sections[i].len());
-    let mut limits = vec![0; sections.len()];
+fn section_limits(mut available: usize, mut limits: Vec<usize>) -> Vec<usize> {
+    let mut order: Vec<_> = (0..limits.len()).collect();
+    order.sort_by_key(|&i| limits[i]);
     for (rank, slot) in order.into_iter().enumerate() {
-        limits[slot] = sections[slot]
-            .len()
-            .min(available / (sections.len() - rank));
+        limits[slot] = limits[slot].min(available / (limits.len() - rank));
         available -= limits[slot];
     }
+    limits
+}
+
+fn append_sections(out: &mut String, sections: &[&str], max_bytes: usize) {
+    let space = if max_bytes == 0 {
+        usize::MAX
+    } else {
+        max_bytes.saturating_sub(out.len())
+    };
+    let limits = section_limits(space, sections.iter().map(|s| s.len()).collect());
     for (&section, cap) in sections.iter().zip(limits) {
         if cap > 0 {
             out.push_str(&bound_reply(section.to_string(), cap, &[]));
@@ -433,7 +580,15 @@ fn append_call_witnesses(
             peer.last,
             bounded(&peer.definition().qualified)
         );
-        lines_left -= append_witness_lines(out, question, &body, first, lines_left.min(48));
+        lines_left -= append_witness_lines(
+            out,
+            question,
+            &peer.home,
+            &body,
+            first,
+            lines_left.min(48),
+            usize::MAX,
+        );
     }
 }
 

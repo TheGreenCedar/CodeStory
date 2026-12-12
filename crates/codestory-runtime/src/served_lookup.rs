@@ -1328,6 +1328,7 @@ type Served = (&'static str, Option<Rc<Vec<Definition>>>);
 
 /// A project file read once whose bytes the index describes.
 struct Verified {
+    statements: std::cell::OnceCell<codestory_indexer::StatementGroups>,
     id: NodeId,
     file: LiveFile,
     text: String,
@@ -1488,6 +1489,7 @@ impl<'a> Index<'a> {
         };
         let definitions = self.serve(&file).1?;
         Some(Verified {
+            statements: Default::default(),
             id: NodeId(file_id),
             text: String::from_utf8_lossy(&bytes).into_owned(),
             file,

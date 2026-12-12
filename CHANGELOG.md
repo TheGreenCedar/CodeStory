@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When a long function matches `cs find --question`, the excerpt now favors a complete branch or group of statements that fits the reply, so you can see which condition leads to a result.
+
 ## 0.18.0
 
 ### Find the code behind a change

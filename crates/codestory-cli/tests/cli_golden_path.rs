@@ -240,6 +240,150 @@ fn index_lookup_fixture(workspace: &Path, cache_dir: &Path) {
 }
 
 #[test]
+fn investigation_keeps_the_decision_around_a_matching_line() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    run_git(root, &["init", "-q"]);
+    let source = format!(
+        "def total(items, overdue):\n    verify(items)\n    receipt(items)\n    note = \"{}\" # verifyReceipt\n{}    if overdue:\n        amount = 0\n        for item in items:\n            amount += item.price\n        amount += verifyReceipt(items)\n        cache.set(amount)\n        return amount\n{}    return 0\n",
+        "x".repeat(210),
+        "    prepare(items)\n".repeat(13),
+        "    check(items)\n".repeat(16),
+    );
+    fs::write(root.join("fees.py"), &source).unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    let ask = |cap| {
+        run_lookup(
+            root,
+            cache.path(),
+            &[
+                "find",
+                "--question",
+                "verifyReceipt",
+                "--limit",
+                "1",
+                "--body-lines",
+                "24",
+                "--max-bytes",
+                cap,
+            ],
+        )
+    };
+    for cap in ["7500", "390"] {
+        let reply = ask(cap);
+        assert!(reply.len() <= cap.parse().unwrap());
+        assert!(reply.contains("1: def total"), "{reply}");
+        for (i, line) in source.lines().enumerate().skip(17).take(7) {
+            assert!(reply.contains(&format!("{}: {line}", i + 1)), "{reply}");
+        }
+    }
+    let literal = run_lookup(
+        root,
+        cache.path(),
+        &["find", "--question", "set", "--body-lines", "24"],
+    );
+    assert!(
+        literal.contains("cache.set(amount)") && literal.contains("if overdue:"),
+        "{literal}"
+    );
+    fs::write(root.join("fees.py"), "def total():\n    return 0\n").unwrap();
+    assert!(!ask("7500").contains("if overdue:"));
+}
+
+#[test]
+fn investigation_preserves_branches_in_long_chains_and_respects_tiny_caps() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let mut source =
+        "def translate(x):\n    if x == 0:\n        return initial_marker(x)\n".to_owned();
+    for n in 1..80 {
+        source += &format!("    elif x == {n}:\n        return step{n}(x)\n");
+    }
+    fs::write(root.join("lookup.py"), &source).unwrap();
+    fs::write(root.join("lib.rs"), format!(
+        "fn compute(x: i32) -> i32 {{\n{}    if x < 0 {{\n        let fee = x.abs();\n        return penalty(fee);\n    }}\n{}    x\n}}\n",
+        "    touch(x);\n".repeat(36), "    clear(x);\n".repeat(36),
+    )).unwrap();
+    for name in ["orange", "banana", "violet"] {
+        fs::write(root.join(format!("{name}.py")),format!(
+            "def {name}(payment_total, transactions, transaction_log):\n    if payment_total == 0:\n        return \"surcharge\"\n{}",
+            "    process(transactions)\n".repeat(20),
+        )).unwrap();
+    }
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    for (term, expected) in [
+        (
+            "initial_marker",
+            "2:     if x == 0:\n3:         return initial_marker(x)",
+        ),
+        (
+            "step52",
+            "106:     elif x == 52:\n107:         return step52(x)",
+        ),
+        (
+            "penalty",
+            "38:     if x < 0 {\n39:         let fee = x.abs();\n40:         return penalty(fee);\n41:     }",
+        ),
+    ] {
+        let reply = run_lookup(
+            root,
+            cache.path(),
+            &[
+                "find",
+                "--question",
+                term,
+                "--limit",
+                "1",
+                "--body-lines",
+                "15",
+            ],
+        );
+        assert!(reply.contains(expected), "{reply}");
+    }
+    let narrow = run_lookup(
+        root,
+        cache.path(),
+        &[
+            "find",
+            "--question",
+            "surcharge",
+            "--limit",
+            "3",
+            "--max-bytes",
+            "300",
+        ],
+    );
+    assert!(
+        narrow.len() <= 300 && narrow.contains("return \"surcharge\""),
+        "{narrow}"
+    );
+    for cap in ["1", "47", "72", "180"] {
+        let reply = run_lookup(
+            root,
+            cache.path(),
+            &["find", "--question", "step52", "--max-bytes", cap],
+        );
+        assert!(reply.len() <= cap.parse().unwrap(), "{reply}");
+    }
+    let terse = run_lookup(
+        root,
+        cache.path(),
+        &["find", "--question", "step52", "--no-bodies"],
+    );
+    assert!(!terse.contains("return step52(x)"), "{terse}");
+}
+
+#[test]
 fn investigation_snapshot_reuses_only_discoverable_unchanged_source() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();

@@ -698,19 +698,16 @@ pub struct ParsedCallableBodySpan {
     pub body_end_line: u32,
 }
 
-/// Bounded observational parsing over already verified bytes. Unsupported,
-/// erroneous, cancelled or over-cap files have unknown body metadata.
-pub fn parsed_callable_body_spans(
-    path: &Path,
+fn parse_verified(
+    language: &LanguageConfig,
     source: &str,
-) -> Option<Vec<ParsedCallableBodySpan>> {
+    began: std::time::Instant,
+) -> Option<tree_sitter::Tree> {
     if source.len() > 1024 * 1024 {
         return None;
     }
-    let language = get_language_for_ext(path.extension()?.to_str()?)?;
     let mut parser = Parser::new();
     parser.set_language(&language.language).ok()?;
-    let began = std::time::Instant::now();
     let mut progress_calls = 0usize;
     let mut progress = |_: &tree_sitter::ParseState| {
         progress_calls += 1;
@@ -729,6 +726,81 @@ pub fn parsed_callable_body_spans(
     if tree.root_node().has_error() {
         return None;
     }
+    Some(tree)
+}
+
+/// Inclusive, one-based lines of adjacent statements in each syntactic block.
+/// Unavailable syntax never prevents an ordinary source read.
+#[derive(Default)]
+pub struct StatementGroups(pub Vec<Vec<(u32, u32)>>);
+
+impl StatementGroups {
+    pub fn parse(path: &Path, source: &str) -> Option<Self> {
+        let language = get_language_for_ext(path.extension()?.to_str()?)?;
+        let began = std::time::Instant::now();
+        let tree = parse_verified(&language, source, began)?;
+        let mut groups = Vec::new();
+        let mut stack = vec![tree.root_node()];
+        let mut visited = 0;
+        while let Some(node) = stack.pop() {
+            visited += 1;
+            if visited > 200_000 || began.elapsed() > std::time::Duration::from_millis(75) {
+                return None;
+            }
+            let mut cursor = node.walk();
+            // Keep the initial Python if and each elif selectable even
+            // when the complete chain would exceed the excerpt budget.
+            let chain = language.language_name == "python" && node.kind() == "if_statement";
+            if chain
+                || matches!(
+                    node.kind(),
+                    "block"
+                        | "statement_block"
+                        | "statement_list"
+                        | "compound_statement"
+                        | "match_block"
+                )
+            {
+                let mut rows = Vec::new();
+                for child in node.named_children(&mut cursor).filter(|n| !n.is_extra()) {
+                    let start = if !chain {
+                        child.start_position()
+                    } else {
+                        match child.kind() {
+                            "block" => node.start_position(),
+                            "elif_clause" | "else_clause" => child.start_position(),
+                            _ => continue,
+                        }
+                    };
+                    let span = (start.row as u32 + 1, child.end_position().row as u32 + 1);
+                    // One numbered line cannot be split into separate statements.
+                    if let Some((_, end)) = rows.last_mut()
+                        && *end >= span.0
+                    {
+                        *end = span.1;
+                    } else {
+                        rows.push(span);
+                    }
+                }
+                if !rows.is_empty() {
+                    groups.push(rows);
+                }
+            }
+            stack.extend(node.named_children(&mut cursor));
+        }
+        Some(Self(groups))
+    }
+}
+
+/// Bounded observational parsing over already verified bytes. Unsupported,
+/// erroneous, cancelled or over-cap files have unknown body metadata.
+pub fn parsed_callable_body_spans(
+    path: &Path,
+    source: &str,
+) -> Option<Vec<ParsedCallableBodySpan>> {
+    let language = get_language_for_ext(path.extension()?.to_str()?)?;
+    let began = std::time::Instant::now();
+    let tree = parse_verified(&language, source, began)?;
     let mut stack = vec![tree.root_node()];
     let mut visited = 0usize;
     let mut bodies = Vec::new();
