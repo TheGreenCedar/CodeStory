@@ -1090,11 +1090,11 @@ fn load_go_return_declarations(
         for result in &mut declaration.results {
             if result.as_ref().is_some_and(|owner| {
                 !package_types.is_some_and(|types| types.contains(owner))
-                    && !catalogs
+                    && catalogs
                         .fields
                         .get(&(key.package.clone(), owner.clone()))
                         .and_then(Option::as_ref)
-                        .is_some_and(|(_, fields)| fields.local_alias.is_some())
+                        .is_none_or(|(_, fields)| fields.local_alias.is_none())
             }) {
                 *result = None;
             }
