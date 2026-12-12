@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Indexing now handles chained calls such as `build().first().second()` in Swift and PHP, including in development builds.
 - After a Python index refresh, looking up a decorator shows its definition. Uses of the decorator count as references.
 - Ask `cs find --question` about a Python method by its class and name, such as `Queue.run`, to distinguish it from other methods called `run`. Before indexing or after an edit, a lookup can show the current definition, a helper and matching tests. Live text matches are separate from verified calls.
 - Rerun `codestory-cli setup` for your host to get examples that call its installed launcher even when `cs` is missing from your shell path.

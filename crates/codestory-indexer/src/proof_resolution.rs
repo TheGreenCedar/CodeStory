@@ -537,7 +537,7 @@ pub(crate) fn collect_call_resolution_inputs(
         && ruby_index.is_none()
         && php_index.is_none()
         && bash_index.is_none()
-        && !is_csharp_swift_dart_language(language)
+        && java_kotlin_index.is_none()
     {
         calls.sort_by_key(|input| (input.callsite.start_byte, input.callsite.end_byte_exclusive));
     } else {
@@ -832,6 +832,42 @@ struct IndexedRubyPhpCall<'tree> {
     raw_target: String,
     caller: Option<NodeId>,
     binding: CachedResolutionBinding,
+}
+
+fn bind_ruby_php_calls(
+    calls: &mut Vec<IndexedRubyPhpCall<'_>>,
+    declarations: &HashMap<String, Vec<NodeId>>,
+) -> HashMap<(usize, usize), usize> {
+    // A receiver may be another call. Visiting the outer call first does
+    // not give source order. Build span offsets only after restoring it.
+    sort_calls_by_span(
+        calls,
+        |call| (call.callee.start_byte(), call.callee.end_byte()),
+        count_ruby_php_resolution_work,
+    );
+    let mut by_span = HashMap::with_capacity(calls.len());
+    for (i, call) in calls.iter_mut().enumerate() {
+        count_ruby_php_resolution_work(1);
+        by_span.insert((call.callee.start_byte(), call.callee.end_byte()), i);
+        if call.form == CalleeForm::Identifier
+            && matches!(call.binding, CachedResolutionBinding::MissingBinding)
+        {
+            count_ruby_php_resolution_work(1);
+            call.binding = match declarations
+                .get(&call.raw_target)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                [declaration] => CachedResolutionBinding::SameFile {
+                    declaration: *declaration,
+                    rust_glob_local_module: None,
+                },
+                [] => CachedResolutionBinding::MissingBinding,
+                _ => CachedResolutionBinding::Ambiguous,
+            };
+        }
+    }
+    by_span
 }
 
 type RubyPhpGraphDeclarations = HashMap<(u32, String, NodeKind), Vec<NodeId>>;
@@ -1350,39 +1386,8 @@ impl<'tree> RubyResolutionIndex<'tree> {
                 producer.index.poisoned = true;
             }
         }
-        for call in &mut producer.index.calls {
-            if call.form != CalleeForm::Identifier
-                || !matches!(call.binding, CachedResolutionBinding::MissingBinding)
-            {
-                continue;
-            }
-            count_ruby_php_resolution_work(1);
-            let candidates = producer
-                .index
-                .declarations_by_name
-                .get(&call.raw_target)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            call.binding = match candidates {
-                [declaration] => CachedResolutionBinding::SameFile {
-                    declaration: *declaration,
-                    rust_glob_local_module: None,
-                },
-                [] => CachedResolutionBinding::MissingBinding,
-                _ => CachedResolutionBinding::Ambiguous,
-            };
-        }
-        debug_assert!(producer.index.calls.windows(2).all(|pair| {
-            (pair[0].callee.start_byte(), pair[0].callee.end_byte())
-                <= (pair[1].callee.start_byte(), pair[1].callee.end_byte())
-        }));
-        for (call_index, call) in producer.index.calls.iter().enumerate() {
-            count_ruby_php_resolution_work(1);
-            producer.index.call_indices_by_span.insert(
-                (call.callee.start_byte(), call.callee.end_byte()),
-                call_index,
-            );
-        }
+        index.call_indices_by_span =
+            bind_ruby_php_calls(&mut index.calls, &index.declarations_by_name);
         index
     }
 
@@ -2064,39 +2069,8 @@ impl<'tree> PhpResolutionIndex<'tree> {
         {
             producer.index.poisoned = true;
         }
-        for call in &mut producer.index.calls {
-            if call.form != CalleeForm::Identifier
-                || !matches!(call.binding, CachedResolutionBinding::MissingBinding)
-            {
-                continue;
-            }
-            count_ruby_php_resolution_work(1);
-            let candidates = producer
-                .index
-                .declarations_by_name
-                .get(&call.raw_target)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            call.binding = match candidates {
-                [declaration] => CachedResolutionBinding::SameFile {
-                    declaration: *declaration,
-                    rust_glob_local_module: None,
-                },
-                [] => CachedResolutionBinding::MissingBinding,
-                _ => CachedResolutionBinding::Ambiguous,
-            };
-        }
-        debug_assert!(producer.index.calls.windows(2).all(|pair| {
-            (pair[0].callee.start_byte(), pair[0].callee.end_byte())
-                <= (pair[1].callee.start_byte(), pair[1].callee.end_byte())
-        }));
-        for (call_index, call) in producer.index.calls.iter().enumerate() {
-            count_ruby_php_resolution_work(1);
-            producer.index.call_indices_by_span.insert(
-                (call.callee.start_byte(), call.callee.end_byte()),
-                call_index,
-            );
-        }
+        index.call_indices_by_span =
+            bind_ruby_php_calls(&mut index.calls, &index.declarations_by_name);
         index
     }
 
@@ -4334,23 +4308,35 @@ fn c_cpp_source_role(path: &Path) -> CachedCCppSourceRole {
 }
 
 fn c_cpp_sort_calls_by_span(calls: &mut Vec<IndexedCCppCall<'_>>) {
+    sort_calls_by_span(
+        calls,
+        |call| (call.callee.start_byte(), call.callee.end_byte()),
+        count_c_cpp_resolution_work,
+    );
+}
+
+// Stable byte passes keep work linear even for deeply nested receiver chains.
+fn sort_calls_by_span<T>(
+    calls: &mut Vec<T>,
+    span: impl Fn(&T) -> (usize, usize),
+    count_work: fn(usize),
+) {
+    count_work(calls.len());
+    if calls.is_sorted_by_key(&span) {
+        return;
+    }
     for end_byte_first in [true, false] {
         for shift in (0..usize::BITS).step_by(8) {
-            let mut buckets = (0..=u8::MAX)
-                .map(|_| Vec::new())
-                .collect::<Vec<Vec<IndexedCCppCall<'_>>>>();
+            let mut buckets = (0..=u8::MAX).map(|_| Vec::new()).collect::<Vec<Vec<T>>>();
             for call in std::mem::take(calls) {
-                count_c_cpp_resolution_work(1);
-                let coordinate = if end_byte_first {
-                    call.callee.end_byte()
-                } else {
-                    call.callee.start_byte()
-                };
+                count_work(1);
+                let (start, end) = span(&call);
+                let coordinate = if end_byte_first { end } else { start };
                 let bucket = (coordinate >> shift) & usize::from(u8::MAX);
                 buckets[bucket].push(call);
             }
             for bucket in buckets {
-                count_c_cpp_resolution_work(bucket.len());
+                count_work(bucket.len());
                 calls.extend(bucket);
             }
         }
@@ -4763,11 +4749,11 @@ impl<'tree> JavaKotlinResolutionIndex<'tree> {
             },
         );
 
-        if is_java_kotlin_language(language) {
-            result
-                .calls
-                .sort_by_key(|call| (call.callee.start_byte(), call.callee.end_byte()));
-        }
+        sort_calls_by_span(
+            &mut result.calls,
+            |call| (call.callee.start_byte(), call.callee.end_byte()),
+            count_java_kotlin_resolution_work,
+        );
         for (index, call) in result.calls.iter().enumerate() {
             count_java_kotlin_resolution_work(1);
             result
@@ -21052,6 +21038,32 @@ mod ruby_php_complexity_tests {
         }
     }
 
+    #[test]
+    fn chained_php_calls_follow_source_order_before_span_lookup() {
+        let source = "<?php function caller() { build()->first()->second(); }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_php::LANGUAGE_PHP.into())
+            .unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let nodes = [graph_node(2, NodeKind::FUNCTION, "caller", 1)];
+        let index = PhpResolutionIndex::build(&tree, source, NodeId(1), &nodes);
+        let names = index
+            .calls
+            .iter()
+            .enumerate()
+            .map(|(i, call)| {
+                let callee = call.callee;
+                assert_eq!(
+                    index.call_indices_by_span[&(callee.start_byte(), callee.end_byte())],
+                    i
+                );
+                &source[callee.byte_range()]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["build", "first", "second"]);
+    }
+
     fn ruby_receiver_work(calls: usize) -> usize {
         let mut source = String::from(
             "class Worker\n  def target\n  end\nend\ndef caller\n  worker = Worker.new\n",
@@ -21829,6 +21841,38 @@ mod java_kotlin_complexity_tests {
         assert_eq!(stats.full_refresh_queue_capacity, 1);
         assert_eq!(java_kotlin_resolution_work(), 21);
         Ok(())
+    }
+
+    #[test]
+    fn chained_swift_calls_follow_source_order_before_span_lookup() {
+        let source = "func caller() { build().first().second() }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_swift::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let index = JavaKotlinResolutionIndex::build(
+            &tree,
+            source,
+            Path::new("Sources/App/File.swift"),
+            "swift",
+            NodeId(1),
+            &[],
+        );
+        let names = index
+            .calls
+            .iter()
+            .enumerate()
+            .map(|(i, call)| {
+                let callee = call.callee;
+                assert_eq!(
+                    index.call_indices_by_span[&(callee.start_byte(), callee.end_byte())],
+                    i
+                );
+                &source[callee.byte_range()]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["build", "first", "second"]);
     }
 
     fn measured_work(language: &str, source: &str, expected_calls: usize) -> usize {
