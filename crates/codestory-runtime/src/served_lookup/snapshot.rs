@@ -15,7 +15,7 @@ pub fn repository_snapshot(
     with_pinned_index(storage_path, |store| {
         let Some(store) = store else {
             return Ok(lookup_reply(
-                "No usable index. Try cs find --question for live source or run codestory-cli index --core-only in the checkout.\n".into(),
+                "No usable index. Replace --snapshot with --question 'describe the behavior' to search live source, or run codestory-cli index --core-only in the checkout.\n".into(),
                 max_bytes, None, &[],
             ));
         };

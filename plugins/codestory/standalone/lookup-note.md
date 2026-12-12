@@ -1,8 +1,9 @@
-## `@COMMAND@` is `cs`
+## CodeStory
 
-Run `cs` from the repository. For an overview, `cs find --snapshot` shows starting points and calls from the existing index.
+To locate an implementation, run `@COMMAND@ find --question 'describe the behavior'` from the checkout. Use the numbered source directly. Look up only what's missing.
 
-- `cs refs NAME` finds definitions and uses. Pass multiple names or exact selectors such as `path::Symbol` and `path:LINE`.
-- `cs find TERM...` finds literal matches. Use `--file-glob G` to narrow the search.
-- `cs find --question "DESCRIPTION"` looks for an implementation. `cs refs --changed` traces tracked edits against HEAD.
-- `cs read SELECTOR...` accepts a path, `path::Symbol`, `path:LINE`, or `path:A-B`.
+- `@COMMAND@ read SELECTOR...` — path, path::Symbol, path:LINE or path:A-B
+- `@COMMAND@ refs NAME...` — definitions and uses
+- `@COMMAND@ find TERM...` — literal matches, optionally with --file-glob
+- `@COMMAND@ refs --changed` — tracked edits and callers
+- `@COMMAND@ find --snapshot` — overview from the existing index

@@ -105,7 +105,15 @@ fn lookup_setup_round_trips_existing_host_notes() {
         );
         let installed = fs::read(&instructions).expect("installed instructions");
         assert!(installed.starts_with(original));
-        assert!(installed.windows(12).any(|bytes| bytes == b"cs refs NAME"));
+        let launcher = if cfg!(windows) {
+            format!(r#"& "$env:{home_var}/cs.cmd""#)
+        } else {
+            format!(r#""${home_var}/cs""#)
+        };
+        let note = std::str::from_utf8(&installed[original.len()..]).expect("setup note");
+        assert!(note.contains(&format!("{launcher} find --question ")));
+        assert!(note.contains(&format!("{launcher} refs NAME")));
+        assert!(!note.contains("`cs "));
         assert!(run(&[]).status.success());
         assert_eq!(fs::read(&instructions).expect("repeat install"), installed);
         assert!(run(&["--remove"]).status.success());
