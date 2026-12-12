@@ -238,11 +238,9 @@ fn rank_windows<'a>(
     // the helpers it now mentions, independent of directory traversal order.
     let mut helpers = HashSet::new();
     let mut parsed = 0;
-    let mut found = false;
-    // Only a single target can replace the rest of the question with
-    // its helpers. Keep all the search clues when comparing names.
+    let mut definitions = 0;
     for (i, file) in files.iter_mut().enumerate() {
-        if names.len() != 1 || parsed == PARSE_LIMIT {
+        if names.is_empty() || parsed == PARSE_LIMIT {
             break;
         }
         if i >= direct && !names.iter().any(|name| file.text.contains(name)) {
@@ -250,12 +248,15 @@ fn rank_windows<'a>(
         }
         parsed += 1;
         file.parse_definitions(root, names, &mut helpers);
-        found |= !file.windows.is_empty();
+        definitions += file.windows.len();
     }
 
+    // A request can name both a proposed function and the one to copy.
+    // Focus on the existing definition only when we can distinguish it.
+    let focused = definitions == 1 || (names.len() == 1 && definitions > 0);
     for file in files.iter_mut() {
         let lines = file.text.lines().collect::<Vec<_>>();
-        if found {
+        if focused {
             let test = is_test(file.path.strip_prefix(root).unwrap_or(&file.path));
             let related = related_windows(&lines, &helpers, names, test, &file.windows);
             file.windows.extend(related);

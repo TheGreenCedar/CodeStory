@@ -526,7 +526,7 @@ fn investigation_follows_a_moved_implementation_before_refresh() {
         let mut args = vec![
             "find",
             "--question",
-            "How does run_pending_jobs process items?",
+            "Implement cancel_jobs using how run_pending_jobs processes items.",
             "--lookup-status",
             "--limit",
             "2",

@@ -406,7 +406,10 @@ struct Excerpt<'a> {
 
 impl Excerpt<'_> {
     fn demand(&self) -> usize {
-        self.header.len() + self.bytes.len() + 12 * self.lines
+        // Reserve the width of the largest line number plus ": " per
+        // line. Overestimating this can split a body that actually fits.
+        let width = (self.first as usize + self.lines).max(1).ilog10() as usize + 3;
+        self.header.len() + self.bytes.len() + width * self.lines + 1
     }
 
     fn append(&self, out: &mut String, question: &str, cap: usize) -> usize {
