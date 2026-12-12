@@ -246,7 +246,7 @@ fn investigation_keeps_the_decision_around_a_matching_line() {
     let root = project.path();
     run_git(root, &["init", "-q"]);
     let source = format!(
-        "def total(items, overdue):\n    verify(items)\n    receipt(items)\n    note = \"{}\" # verifyReceipt\n{}    if overdue:\n        amount = 0\n        for item in items:\n            amount += item.price\n        amount += verifyReceipt(items)\n        cache.set(amount)\n        return amount\n{}    return 0\n",
+        "def total(items, overdue, verifyReceipt):\n    verify(items)\n    receipt(items)\n    note = \"{}\" # verifyReceipt\n{}    if overdue:\n        amount = 0\n        for item in items:\n            amount += item.price\n        amount += verifyReceipt(items)\n        cache.set(amount)\n        return amount\n{}    return 0\n",
         "x".repeat(210),
         "    prepare(items)\n".repeat(13),
         "    check(items)\n".repeat(16),
@@ -310,6 +310,10 @@ fn investigation_preserves_branches_in_long_chains_and_respects_tiny_caps() {
         "fn compute(x: i32) -> i32 {{\n{}    if x < 0 {{\n        let fee = x.abs();\n        return penalty(fee);\n    }}\n{}    x\n}}\n",
         "    touch(x);\n".repeat(36), "    clear(x);\n".repeat(36),
     )).unwrap();
+    fs::write(root.join("guard.go"),format!(
+        "package sample\nfunc run(a int) int {{\n    if a < 0 {{\n        debit(a)\n{}    }}\n    return a\n}}\n",
+        "        prepare(a)\n".repeat(60),
+    )).unwrap();
     for name in ["orange", "banana", "violet"] {
         fs::write(root.join(format!("{name}.py")),format!(
             "def {name}(payment_total, transactions, transaction_log):\n    if payment_total == 0:\n        return \"surcharge\"\n{}",
@@ -322,6 +326,7 @@ fn investigation_preserves_branches_in_long_chains_and_respects_tiny_caps() {
         &["index", "--core-only", "--format", "json"],
     );
     for (term, expected) in [
+        ("debit", "3:     if a < 0 {\n4:         debit(a)"),
         (
             "initial_marker",
             "2:     if x == 0:\n3:         return initial_marker(x)",
@@ -381,6 +386,50 @@ fn investigation_preserves_branches_in_long_chains_and_respects_tiny_caps() {
         &["find", "--question", "step52", "--no-bodies"],
     );
     assert!(!terse.contains("return step52(x)"), "{terse}");
+}
+
+#[test]
+fn investigation_gives_an_exact_declaration_room_before_related_results() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let mut source = format!(
+        "def reserveTicket(ticket):\n    if ticket.available:\n{}        return True\n    else:\n        return 'reserveTicket failed'\n",
+        "        record_reservation(ticket)\n".repeat(32),
+    );
+    for n in 0..6 {
+        source += &format!(
+            "\ndef report{n}(ticket):\n{}    return ticket.available\n",
+            "    record_reservation(ticket)\n".repeat(46),
+        );
+    }
+    fs::write(root.join("reserve.py"), &source).unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    let reply = run_lookup(
+        root,
+        cache.path(),
+        &[
+            "find",
+            "--question",
+            "reserveTicket ticket reservation",
+            "--limit",
+            "6",
+        ],
+    );
+    assert!(
+        reply.contains("1. reserve.py:1-37 reserveTicket") && reply.contains("6. reserve.py:"),
+        "{reply}"
+    );
+    assert!(
+        reply.contains("2:     if ticket.available:")
+            && reply.contains("37:         return 'reserveTicket failed'"),
+        "{reply}"
+    );
+    assert!(reply.len() <= 7500);
 }
 
 #[test]

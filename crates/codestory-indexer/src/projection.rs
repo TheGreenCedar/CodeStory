@@ -782,7 +782,20 @@ impl StatementGroups {
                         rows.push(span);
                     }
                 }
-                if !rows.is_empty() {
+                if let Some((start, _)) = rows.first_mut() {
+                    // When the entire conditional does not fit, keep the
+                    // condition with the first statement in its true branch.
+                    // Go wraps those statements in an extra list node.
+                    let block = if node.kind() == "statement_list" {
+                        node.parent().unwrap_or(node)
+                    } else {
+                        node
+                    };
+                    if let Some(parent) = block.parent()
+                        && parent.child_by_field_name("consequence") == Some(block)
+                    {
+                        *start = parent.start_position().row as u32 + 1;
+                    }
                     groups.push(rows);
                 }
             }

@@ -4,6 +4,14 @@ use std::ops::Range;
 
 const MAX_RESULTS: usize = 20;
 
+fn short_name(name: &str) -> &str {
+    name.rsplit(['.', ':']).next().unwrap_or(name)
+}
+
+fn word_boundary(c: char) -> bool {
+    !c.is_alphanumeric() && c != '_'
+}
+
 pub fn find_implementations(
     root: &Path,
     storage_path: &Path,
@@ -114,7 +122,7 @@ pub fn find_implementations(
             return Ok(unavailable());
         };
         let named: Vec<_> = question
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .split(word_boundary)
             .filter(|word| {
                 word.len() >= 3
                     && (word.contains('_') || word.chars().skip(1).any(char::is_uppercase))
@@ -140,6 +148,7 @@ pub fn find_implementations(
         let mut first_source = None;
         let line_budget = body_lines.unwrap_or(0);
         let mut remaining = line_budget.div_ceil(3);
+        let mut exact_first = false;
         let mut stale = result.stale_candidates;
         for hit in &result.hits {
             let Some(home) = index.open(root, hit.file_id) else {
@@ -173,12 +182,29 @@ pub fn find_implementations(
                 continue;
             }
             let slots = result.hits.len() + 1 - roots.len();
-            let lines = remaining.div_ceil(slots).min(40).min(body.lines().count());
+            if roots.len() == 1 {
+                let name = short_name(&hit.name);
+                exact_first = !name.is_empty()
+                    && question.split(word_boundary).any(|word| word == name)
+                    && result
+                        .hits
+                        .iter()
+                        .filter(|h| short_name(&h.name) == name)
+                        .count()
+                        == 1;
+            }
+            let share = if exact_first && roots.len() == 1 {
+                remaining
+            } else {
+                remaining.div_ceil(slots)
+            };
+            let lines = share.min(40).min(body.lines().count());
             remaining -= lines;
             excerpts.push(Excerpt {
                 home,
                 bytes: hit.start_byte as usize..hit.end_byte as usize,
                 first: hit.start_line,
+                name: &hit.name,
                 header: format!("== {path}:{} {}\n", hit.start_line, bounded(&hit.name)),
                 lines,
             });
@@ -242,7 +268,16 @@ pub fn find_implementations(
         } else {
             max_bytes.saturating_sub(out.len())
         };
-        let limits = section_limits(space, demand);
+        // Don't show an isolated error or inner statement when the user
+        // named one declaration. Leave at least half for other evidence.
+        let limits = if exact_first && demand[0] <= space / 2 {
+            let first = demand.remove(0);
+            let mut limits = section_limits(space - first, demand);
+            limits.insert(0, first);
+            limits
+        } else {
+            section_limits(space, demand)
+        };
         let start = out.len();
         let mut shown = 0;
         for (excerpt, &cap) in excerpts.iter().zip(&limits) {
@@ -281,15 +316,16 @@ pub fn find_implementations(
 
 /// Allocate space before choosing the lines. Cutting a rendered prefix here
 /// can drop the very condition or return value that made the excerpt useful.
-struct Excerpt {
+struct Excerpt<'a> {
     home: Rc<Verified>,
     bytes: Range<usize>,
     first: u32,
+    name: &'a str,
     header: String,
     lines: usize,
 }
 
-impl Excerpt {
+impl Excerpt<'_> {
     fn demand(&self) -> usize {
         self.header.len() + self.bytes.len() + 12 * self.lines
     }
@@ -304,7 +340,7 @@ impl Excerpt {
             question,
             &self.home,
             &self.home.text[self.bytes.clone()],
-            self.first,
+            (self.first, self.name),
             self.lines,
             space,
         );
@@ -321,7 +357,7 @@ fn append_witness_lines(
     question: &str,
     home: &Verified,
     body: &str,
-    first: u32,
+    (first, name): (u32, &str),
     budget: usize,
     bytes: usize,
 ) -> usize {
@@ -351,13 +387,15 @@ fn append_witness_lines(
     let terms = question_terms(question);
     // Score only visible text. Preserve a literal name even if tokenizing
     // it produces several ordinary words that also occur elsewhere.
+    let declared = short_name(name);
     let names: HashSet<_> = question
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .split(word_boundary)
         .filter(|s| {
             *s == question.trim()
                 || s.contains('_')
                 || (s.chars().any(char::is_lowercase) && s.chars().skip(1).any(char::is_uppercase))
         })
+        .filter(|word| *word != declared)
         .collect();
     let hits: Vec<_> = lines
         .iter()
@@ -365,7 +403,7 @@ fn append_witness_lines(
             let visible = bounded(line);
             let literal = !names.is_empty()
                 && visible
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .split(word_boundary)
                     .any(|word| names.contains(word));
             (literal, tokens(&visible, &terms))
         })
@@ -585,7 +623,7 @@ fn append_call_witnesses(
             question,
             &peer.home,
             &body,
-            first,
+            (first, &peer.definition().qualified),
             lines_left.min(48),
             usize::MAX,
         );
