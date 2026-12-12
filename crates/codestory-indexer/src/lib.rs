@@ -11383,13 +11383,17 @@ fn definition_occurrences(
         if let (Some(start_line), Some(start_col), Some(end_line), Some(end_col)) =
             (node.start_line, node.start_col, node.end_line, node.end_col)
         {
-            let kind = if matches!(
-                canonical_roles.get(&node.id),
-                Some(CanonicalNodeRole::Declaration | CanonicalNodeRole::ForwardDeclaration)
-            ) {
-                codestory_contracts::graph::OccurrenceKind::DECLARATION
-            } else {
-                codestory_contracts::graph::OccurrenceKind::DEFINITION
+            let kind = match canonical_roles.get(&node.id) {
+                Some(CanonicalNodeRole::Declaration | CanonicalNodeRole::ForwardDeclaration) => {
+                    OccurrenceKind::DECLARATION
+                }
+                // Python decorator uses have callable nodes but no body of their own.
+                Some(CanonicalNodeRole::Reference)
+                    if matches!(node.kind, NodeKind::FUNCTION | NodeKind::METHOD) =>
+                {
+                    OccurrenceKind::REFERENCE
+                }
+                _ => OccurrenceKind::DEFINITION,
             };
             occurrences.push(Occurrence {
                 element_id: node.id.0,

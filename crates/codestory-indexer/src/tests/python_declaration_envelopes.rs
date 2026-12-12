@@ -116,6 +116,36 @@ fn python_callable_declarations_join_exact_core_and_execution_body_spans() -> Re
 }
 
 #[test]
+fn python_decorator_mentions_are_references_to_one_definition() -> Result<()> {
+    let source =
+        "def guard(fn): return fn\n@guard\ndef start(): pass\n@guard\nclass Project: pass\n";
+    let config = get_language_for_ext("py").unwrap();
+    let indexed = index_file(Path::new("guarded.py"), source, &config, None, None)?;
+    let ids = indexed
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::FUNCTION && node_matches_name(node, "guard"))
+        .map(|node| node.id.0)
+        .collect::<HashSet<_>>();
+    let mut occurrences = indexed
+        .occurrences
+        .iter()
+        .filter(|occ| ids.contains(&occ.element_id))
+        .map(|occ| (occ.location.start_line, occ.kind))
+        .collect::<Vec<_>>();
+    occurrences.sort_by_key(|(line, _)| *line);
+    assert_eq!(
+        occurrences,
+        [
+            (1, OccurrenceKind::DEFINITION),
+            (2, OccurrenceKind::REFERENCE),
+            (4, OccurrenceKind::REFERENCE),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn python_decorator_arguments_keep_lexical_call_owners_and_receiver_edges() -> Result<()> {
     let source = r#"def case_values():
     return []
