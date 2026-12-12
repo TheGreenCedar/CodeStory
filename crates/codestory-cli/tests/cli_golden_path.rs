@@ -441,6 +441,207 @@ fn investigation_gives_an_exact_declaration_room_before_related_results() {
 }
 
 #[test]
+fn investigation_follows_a_moved_implementation_before_refresh() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("queue.py"),
+        "def run_pending_jobs(items):\n    return old_queue(items)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("stats.py"),
+        "def process(items):\n    return len(items)\n",
+    )
+    .unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    fs::write(
+        root.join("queue.py"),
+        "from worker import next_batch\n\ndef run_pending_jobs(items):\n    return next_batch(items)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("worker.py"),
+        "def next_batch(values):\n    return values[:3]\n",
+    )
+    .unwrap();
+    fs::write(root.join(".rgignore"), "local.py\n").unwrap();
+    fs::write(
+        root.join("local.py"),
+        "def next_batch(values):\n    return private_value\n",
+    )
+    .unwrap();
+    let ask = |cache: &Path, extra: &[&str]| {
+        let mut args = vec![
+            "find",
+            "--question",
+            "How does run_pending_jobs process items?",
+            "--lookup-status",
+            "--limit",
+            "2",
+        ];
+        args.extend(extra);
+        let reply = run_cli_json(root, cache, &args);
+        assert_eq!(reply["refresh_recommended"], true);
+        let text = reply["text"].as_str().unwrap();
+        assert!(
+            !text.contains("old_queue")
+                && !text.contains("local.py")
+                && !text.contains("private_value"),
+            "{text}"
+        );
+        text.to_owned()
+    };
+    let cold = tempdir().unwrap();
+    for state in [cold.path(), cache.path()] {
+        let reply = ask(state, &[]);
+        assert!(
+            reply.contains("return next_batch(items)") && reply.contains("return values[:3]"),
+            "{reply}"
+        );
+        assert!(
+            !reply.contains(" -> ")
+                && !reply.contains("def process(")
+                && !reply.contains("index --core-only"),
+            "{reply}"
+        );
+    }
+    let ask = |extra: &[&str]| ask(cache.path(), extra);
+    let terse = ask(&["--no-bodies"]);
+    assert!(
+        terse.contains("queue.py:3") && !terse.contains("return "),
+        "{terse}"
+    );
+    let scoped = ask(&["--file-glob", "!worker.py"]);
+    assert!(
+        scoped.contains("run_pending_jobs") && !scoped.contains("worker.py"),
+        "{scoped}"
+    );
+    assert!(ask(&["--max-bytes", "175"]).len() <= 175);
+    fs::rename(root.join("queue.py"), root.join("moved.py")).unwrap();
+    let moved = ask(&[]);
+    assert!(
+        moved.contains("moved.py:3") && !moved.contains("queue.py:"),
+        "{moved}"
+    );
+    // The cached location now only calls the requested method. Ignored
+    // declarations must not win, even when a glob explicitly names them.
+    fs::write(
+        root.join("queue.py"),
+        "def submit(items): return run_pending_jobs(items)\n",
+    )
+    .unwrap();
+    fs::write(root.join(".rgignore"), "local.py\nmoved.py\n").unwrap();
+    let hidden = ask(&[]);
+    assert!(
+        !hidden.contains("moved.py") && !hidden.contains("return next_batch"),
+        "{hidden}"
+    );
+    let filtered = ask(&["--file-glob", "*.py"]);
+    assert!(!filtered.contains("moved.py"), "{filtered}");
+    fs::write(
+        root.join("queue.py"),
+        "def run_pending_jobs(items):\n    return new_queue(items)\n",
+    )
+    .unwrap();
+    let same_size = ask(&[]);
+    assert!(same_size.contains("return new_queue(items)"), "{same_size}");
+    assert!(!same_size.contains("worker.py"), "{same_size}");
+}
+
+#[test]
+fn investigation_reads_the_requested_owner_when_the_method_name_is_common() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let source = root.join("tasks.py");
+    fs::write(
+        &source,
+        "class Queue:\n    def pending(self): return 0\n\n    def run(self):\n        return 17\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("peer.py"),
+        "class Worker:\n    def run(self):\n        return 42\n",
+    )
+    .unwrap();
+    let ask = || {
+        run_lookup(
+            root,
+            cache.path(),
+            &[
+                "find",
+                "--question",
+                "How does Queue.run work?",
+                "--limit",
+                "1",
+            ],
+        )
+    };
+    let cold = ask();
+    assert!(cold.contains("return 17"), "{cold}");
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    fs::write(
+        &source,
+        format!(
+            "class Queue:\n    def run(self):\n{}        return 23\n",
+            "        self.step()\n".repeat(70)
+        ),
+    )
+    .unwrap();
+    let current = ask();
+    assert!(
+        current.contains("return 23")
+            && !current.contains("return 17")
+            && !current.contains("return 42"),
+        "{current}"
+    );
+    fs::write(
+        root.join("test_queue.py"),
+        "from tasks import Queue\n\ndef test_jobs(): assert Queue().run() == 23\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("other_test.py"),
+        "def test_unrelated(): assert Worker().run() == 42\n",
+    )
+    .unwrap();
+    let tests = |extra: &[&str]| {
+        let mut args = vec!["find", "--question", "Show Queue.run and its tests."];
+        args.extend(extra);
+        run_lookup(root, cache.path(), &args)
+    };
+    let reply = tests(&[]);
+    assert!(
+        reply.contains("test_queue.py:3")
+            && !reply.contains("peer.py")
+            && !reply.contains("other_test.py"),
+        "{reply}"
+    );
+    let brief = tests(&["--no-bodies"]);
+    assert!(
+        brief.contains("tasks.py:2-73") && !brief.contains("self.step()"),
+        "{brief}"
+    );
+    assert!(!tests(&["--file-glob", "!test_queue.py"]).contains("test_queue.py"));
+    fs::write(
+        root.join("other.py"),
+        "class Queue:\n    def run(self): return 99\n",
+    )
+    .unwrap();
+    assert!(!ask().contains("(qualified declaration)"));
+}
+
+#[test]
 fn investigation_snapshot_reuses_only_discoverable_unchanged_source() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();
@@ -769,7 +970,7 @@ fn investigation_honors_explicit_sources_before_general_results() {
         named.contains("3: func (c *Cart) Charge() int { return 17 }"),
         "{named}"
     );
-    assert!(named.contains("Live text candidates."), "{named}");
+    assert!(named.contains("relationships unavailable"), "{named}");
     for (query, location) in [
         (
             "Inspect `Queue::retry`.",
@@ -777,7 +978,7 @@ fn investigation_honors_explicit_sources_before_general_results() {
         ),
         (
             "Inspect `accounts.Ledger.record`.",
-            "accounts.py:2-2 (qualified declaration)",
+            "accounts.py:2-3 (qualified declaration)",
         ),
         (
             "Inspect checkout.go:2-3 for type context.",

@@ -1,9 +1,10 @@
 ## CodeStory
 
-To locate an implementation, run `@COMMAND@ find --question 'describe the behavior'` from the checkout. Use the numbered source directly. Look up only what's missing.
+Look up only missing context in the checkout. Use the returned lines directly.
 
-- `@COMMAND@ read SELECTOR...` — path, path::Symbol, path:LINE or path:A-B
-- `@COMMAND@ refs NAME...` — definitions and uses
-- `@COMMAND@ find TERM...` — literal matches, optionally with --file-glob
-- `@COMMAND@ refs --changed` — tracked edits and callers
-- `@COMMAND@ find --snapshot` — overview from the existing index
+- `@COMMAND@ find --question '…'` locates behavior. Keep names like Queue.run intact.
+- `@COMMAND@ read SELECTOR...` accepts path, path::Symbol, path:LINE or path:A-B
+- `@COMMAND@ refs NAME...` shows definitions and uses
+- `@COMMAND@ refs --changed` shows edits and callers
+- `@COMMAND@ find TERM...` finds text
+- `@COMMAND@ find --snapshot` lists indexed starting points

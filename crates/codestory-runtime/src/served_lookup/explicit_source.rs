@@ -2,7 +2,7 @@
 //! relationships, and only after the index verifies the observed bytes.
 
 use super::*;
-use codestory_indexer::qualified_callable::{CallableOwner, qualified_callable_lines};
+use codestory_indexer::qualified_callable::{CallableOwner, qualified_callable_ranges};
 use std::ops::RangeInclusive;
 use std::path::Component;
 
@@ -26,11 +26,50 @@ struct Location {
     path: String,
     text: String,
     lines: RangeInclusive<u32>,
-    label: &'static str,
-    current_point: bool,
+    origin: Origin,
+}
+
+enum Origin {
+    Path,
+    Line,
+    Diff,
+    Declaration { spelling: String, limited: bool },
+}
+
+impl Origin {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Path | Self::Line => "supplied path",
+            Self::Diff => "diff before side",
+            Self::Declaration { limited: false, .. } => "qualified declaration",
+            Self::Declaration { limited: true, .. } => "qualified declaration, discovery limited",
+        }
+    }
 }
 
 impl ExplicitReply {
+    // A qualified name already has a source range. Searching again for
+    // just the member would add unrelated methods with the same name.
+    pub(super) fn answered_names(&self, question: &str) -> Option<BTreeSet<String>> {
+        let mut remaining = question.to_owned();
+        let mut names = BTreeSet::new();
+        for location in &self.targets {
+            if let Origin::Declaration { spelling, .. } = &location.origin {
+                let name = qualified_name(spelling)?;
+                remaining = remaining.replace(spelling, " ");
+                names.insert(format!("{}.{}", name.owner.name(), name.member));
+            }
+        }
+        (!names.is_empty()
+            && super::investigation::literal_names(&remaining)
+                .next()
+                .is_none()
+            && cited_tokens(&remaining)
+                .iter()
+                .all(|(s, _)| s.trim().is_empty()))
+        .then_some(names)
+    }
+
     /// Ranking on a supplied path mostly rediscovers the file. Keep any
     /// independent subject from the surrounding prose for the remaining slots.
     pub(super) fn additional_question(&self, question: &str) -> String {
@@ -85,7 +124,7 @@ impl ExplicitReply {
                 if !roots.contains(&id) {
                     roots.push(id);
                 }
-            } else if self.bodies.remaining > 0 {
+            } else if location.lines.start() == location.lines.end() && self.bodies.remaining > 0 {
                 // Ambiguous index positions still have useful current source.
                 self.bodies.live_selection(
                     out,
@@ -143,9 +182,10 @@ pub(super) fn render(
         }
         if let Some(location) = explicit_path(root, scope, literal) {
             locations.push(location);
-        } else if quoted
-            && names.len() < MAX_LOCATIONS
+        } else if names.len() < MAX_LOCATIONS
             && let Some(name) = qualified_name(literal)
+            && (quoted
+                || matches!(name.owner, CallableOwner::PythonClass(_)) && name.module.is_none())
         {
             names.push(name);
         }
@@ -153,7 +193,7 @@ pub(super) fn render(
     if locations.len() < cap_locations && !names.is_empty() {
         locations.extend(qualified_locations(root, scope, &names));
     }
-    let mut budget = body_lines.unwrap_or(0).min(MAX_SOURCE_LINES as usize);
+    let mut budget = reply.bodies.remaining;
     let mut emitted = BTreeSet::new();
     for location in locations {
         if reply.locations == cap_locations {
@@ -164,14 +204,14 @@ pub(super) fn render(
             continue;
         }
         let path = printable(&location.path);
-        let cap = if location.current_point {
-            limit_bytes
-        } else {
-            excerpt_cap
-        };
-        let prefix = if location.current_point { "== " } else { "" };
-        let mut header = format!("{prefix}{path}:{first}-{last} ({})\n", location.label);
-        let row = (location.current_point && budget > 0).then(|| {
+        let current = matches!(location.origin, Origin::Line | Origin::Declaration { .. });
+        let cap = if current { limit_bytes } else { excerpt_cap };
+        let prefix = if current { "== " } else { "" };
+        let mut header = format!(
+            "{prefix}{path}:{first}-{last} ({})\n",
+            location.origin.label()
+        );
+        let row = (current && first == last && budget > 0).then(|| {
             let line = location
                 .text
                 .lines()
@@ -180,7 +220,7 @@ pub(super) fn render(
             format!("{first}: {}\n", printable(line))
         });
         let row_bytes = row.as_ref().map_or(0, String::len);
-        if reply.text.len() + header.len() + row_bytes > cap && location.current_point {
+        if reply.text.len() + header.len() + row_bytes > cap && current {
             header = format!("{path}:{first}\n");
         }
         if reply.text.len() + header.len() > cap {
@@ -190,7 +230,9 @@ pub(super) fn render(
         if reply.locations == 0 && INTRO.len() + header.len() + row_bytes <= cap {
             reply.text.push_str(INTRO);
         }
-        reply.text.push_str(&header);
+        if row.is_some() || budget == 0 {
+            reply.text.push_str(&header);
+        }
         if budget > 0 {
             let before = budget;
             if let Some(row) = row {
@@ -211,11 +253,18 @@ pub(super) fn render(
                     printed: &mut reply.bodies.printed,
                     max_bytes: cap,
                 }
-                .block(&mut reply.text, &mut budget, first, last, "", "");
+                .block(
+                    &mut reply.text,
+                    &mut budget,
+                    first,
+                    last,
+                    "",
+                    &format!(" ({})", location.origin.label()),
+                );
             }
             reply.bodies.remaining -= before - budget;
         }
-        if location.current_point {
+        if current {
             reply.targets.push(location);
         }
         reply.locations += 1;
@@ -280,7 +329,7 @@ fn path_spelling(path: &str) -> bool {
             .all(|piece| matches!(piece, Component::Normal(_) | Component::CurDir))
 }
 
-fn read_path(
+pub(super) fn read_path(
     root: &Path,
     scope: Option<&ignore::overrides::Override>,
     path: &str,
@@ -364,12 +413,16 @@ fn explicit_path(
         path,
         text,
         lines: first..=last,
-        label: "supplied path",
-        current_point: matches!(target, Target::Line(_) | Target::Range(_, _)) && first == last,
+        origin: if matches!(target, Target::Line(_) | Target::Range(_, _)) && first == last {
+            Origin::Line
+        } else {
+            Origin::Path
+        },
     })
 }
 
 struct QualifiedName<'a> {
+    spelling: &'a str,
     owner: CallableOwner<'a>,
     member: &'a str,
     module: Option<Vec<&'a str>>,
@@ -386,6 +439,7 @@ fn identifier(s: &str) -> bool {
 fn qualified_name(text: &str) -> Option<QualifiedName<'_>> {
     if let Some((owner, member)) = text.strip_prefix("(*").and_then(|s| s.split_once(").")) {
         return (identifier(owner) && identifier(member)).then_some(QualifiedName {
+            spelling: text,
             owner: CallableOwner::GoPointer(owner),
             member,
             module: None,
@@ -393,21 +447,31 @@ fn qualified_name(text: &str) -> Option<QualifiedName<'_>> {
     }
     if let Some((owner, member)) = text.split_once("::") {
         return (identifier(owner) && identifier(member)).then_some(QualifiedName {
+            spelling: text,
             owner: CallableOwner::RustImpl(owner),
             member,
             module: None,
         });
     }
     let mut module = text.split('.').collect::<Vec<_>>();
-    if !(3..=7).contains(&module.len()) || !module.iter().copied().all(identifier) {
+    if !(2..=7).contains(&module.len()) || !module.iter().copied().all(identifier) {
         return None;
     }
     let member = module.pop()?;
-    let owner = CallableOwner::PythonClass(module.pop()?);
+    let class = module.pop()?;
+    // With no module path, only a class-style spelling justifies discovery.
+    // A filename or an arbitrary receiver.member is not enough.
+    if module.is_empty()
+        && !(class.starts_with(char::is_uppercase) && class.contains(char::is_lowercase))
+    {
+        return None;
+    }
+    let owner = CallableOwner::PythonClass(class);
     Some(QualifiedName {
+        spelling: text,
         owner,
         member,
-        module: Some(module),
+        module: (!module.is_empty()).then_some(module),
     })
 }
 
@@ -440,8 +504,11 @@ fn qualified_locations(
                 return None;
             }
             let mut location = matches.pop()?;
-            if limited && discovery.contains(&i) {
-                location.label = "qualified declaration, discovery limited";
+            if let Origin::Declaration {
+                limited: partial, ..
+            } = &mut location.origin
+            {
+                *partial = limited && discovery.contains(&i);
             }
             Some(location)
         })
@@ -454,13 +521,15 @@ fn record_declarations(
     text: &str,
     name: &QualifiedName<'_>,
 ) {
-    for line in qualified_callable_lines(text, &name.owner, name.member) {
+    for lines in qualified_callable_ranges(text, &name.owner, name.member) {
         found.push(Location {
             path: path.into(),
             text: text.to_owned(),
-            lines: line..=line,
-            label: "qualified declaration",
-            current_point: true,
+            lines,
+            origin: Origin::Declaration {
+                spelling: name.spelling.to_owned(),
+                limited: false,
+            },
         });
         if found.len() > 1 {
             break;
@@ -609,8 +678,7 @@ fn diff_locations(
                 path: relative.clone(),
                 text: text.clone(),
                 lines: first..=last,
-                label: "diff before side",
-                current_point: false,
+                origin: Origin::Diff,
             });
         } else if !header.is_empty() && !header.starts_with("index ") {
             return None;

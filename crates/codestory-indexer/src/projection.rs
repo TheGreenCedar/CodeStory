@@ -698,10 +698,17 @@ pub struct ParsedCallableBodySpan {
     pub body_end_line: u32,
 }
 
-fn parse_verified(
+#[derive(Clone, Copy)]
+enum SyntaxScope {
+    WholeFile,
+    Declaration,
+}
+
+fn parse_bounded(
     language: &LanguageConfig,
     source: &str,
     began: std::time::Instant,
+    scope: SyntaxScope,
 ) -> Option<tree_sitter::Tree> {
     if source.len() > 1024 * 1024 {
         return None;
@@ -723,7 +730,7 @@ fn parse_verified(
         None,
         Some(tree_sitter::ParseOptions::new().progress_callback(&mut progress)),
     )?;
-    if tree.root_node().has_error() {
+    if matches!(scope, SyntaxScope::WholeFile) && tree.root_node().has_error() {
         return None;
     }
     Some(tree)
@@ -738,7 +745,7 @@ impl StatementGroups {
     pub fn parse(path: &Path, source: &str) -> Option<Self> {
         let language = get_language_for_ext(path.extension()?.to_str()?)?;
         let began = std::time::Instant::now();
-        let tree = parse_verified(&language, source, began)?;
+        let tree = parse_bounded(&language, source, began, SyntaxScope::WholeFile)?;
         let mut groups = Vec::new();
         let mut stack = vec![tree.root_node()];
         let mut visited = 0;
@@ -811,9 +818,33 @@ pub fn parsed_callable_body_spans(
     path: &Path,
     source: &str,
 ) -> Option<Vec<ParsedCallableBodySpan>> {
+    parsed_bodies(path, source, SyntaxScope::WholeFile, |_, span| Some(span))
+}
+
+/// Live text hints only. A declaration must parse in full, even if another
+/// part of the file is still being edited. Never use these as index facts.
+pub fn named_callable_spans<'a>(
+    path: &Path,
+    source: &'a str,
+) -> Option<Vec<(&'a str, ParsedCallableBodySpan)>> {
+    parsed_bodies(path, source, SyntaxScope::Declaration, |node, span| {
+        let name = node
+            .child_by_field_name("name")
+            .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+            .or_else(|| crate::native_declarators::definition_name(node, source))?;
+        Some((name, span))
+    })
+}
+
+fn parsed_bodies<T>(
+    path: &Path,
+    source: &str,
+    scope: SyntaxScope,
+    select: impl Fn(tree_sitter::Node<'_>, ParsedCallableBodySpan) -> Option<T>,
+) -> Option<Vec<T>> {
     let language = get_language_for_ext(path.extension()?.to_str()?)?;
     let began = std::time::Instant::now();
-    let tree = parse_verified(&language, source, began)?;
+    let tree = parse_bounded(&language, source, began, scope)?;
     let mut stack = vec![tree.root_node()];
     let mut visited = 0usize;
     let mut bodies = Vec::new();
@@ -843,6 +874,7 @@ pub fn parsed_callable_body_spans(
                 | "method"
                 | "singleton_method"
         ) && let Some(body) = node.child_by_field_name("body")
+            && !node.has_error()
             && body.is_named()
             && !body.is_missing()
             && !body.has_error()
@@ -853,14 +885,15 @@ pub fn parsed_callable_body_spans(
                 _ => ts_node_graph_span(node),
             };
             let body_span = ts_node_graph_span(body);
-            bodies.push(ParsedCallableBodySpan {
+            let span = ParsedCallableBodySpan {
                 start_line: span.start_line,
                 start_column: span.start_col,
                 end_line: span.end_line,
                 end_column: span.end_col,
                 body_start_line: body_span.start_line,
                 body_end_line: body_span.end_line,
-            });
+            };
+            bodies.extend(select(node, span));
             if bodies.len() > 4096 {
                 return None;
             }
@@ -874,6 +907,37 @@ pub fn parsed_callable_body_spans(
 #[cfg(test)]
 mod callable_body_span_controls {
     use super::*;
+
+    #[test]
+    fn live_names_survive_an_unfinished_sibling_without_trusting_the_file() {
+        let path = Path::new("batch.cpp");
+        let source = "int next_job() { return 3; }\nint editing() { return + ; }\n";
+        assert!(parsed_callable_body_spans(path, source).is_none());
+        let spans = named_callable_spans(path, source).unwrap();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].0, "next_job");
+    }
+
+    #[test]
+    fn named_spans_take_the_name_from_the_declaration_not_a_nested_call() {
+        for (path, source) in [
+            ("a.py", "@helper()\ndef work(): return helper()"),
+            ("a.rs", "fn work() -> i32 { helper() }"),
+            ("a.cpp", "int *work(int (*helper)()) { return nullptr; }"),
+            ("a.go", "package p\nfunc (r T) work() { helper() }"),
+            ("a.java", "class T { void work() { helper(); } }"),
+            ("a.ts", "function work() { return () => helper(); }"),
+        ] {
+            let spans = named_callable_spans(Path::new(path), source).expect(path);
+            assert_eq!(spans.len(), 1, "{path} {spans:?}");
+            assert_eq!(spans[0].0, "work", "{path}");
+            assert_eq!(
+                spans[0].1.end_line as usize,
+                source.lines().count(),
+                "{path}"
+            );
+        }
+    }
 
     #[test]
     fn grammar_bodies_keep_empty_workers_and_exclude_declarations_with_type_references() {

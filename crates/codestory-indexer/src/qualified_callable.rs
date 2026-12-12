@@ -26,9 +26,14 @@ impl CallableOwner<'_> {
     }
 }
 
-/// One-based name lines for declarations with the exact syntactic owner.
+/// One-based source ranges starting on the name of each declaration with
+/// the exact syntactic owner.
 /// An empty result establishes no binding. The caller bounds the input bytes.
-pub fn qualified_callable_lines(source: &str, owner: &CallableOwner<'_>, name: &str) -> Vec<u32> {
+pub fn qualified_callable_ranges(
+    source: &str,
+    owner: &CallableOwner<'_>,
+    name: &str,
+) -> Vec<std::ops::RangeInclusive<u32>> {
     let Some(config) = get_language_for_ext(owner.extension()) else {
         return Vec::new();
     };
@@ -85,7 +90,9 @@ pub fn qualified_callable_lines(source: &str, owner: &CallableOwner<'_>, name: &
             _ => false,
         };
         if correct && let Some(named) = field("name") {
-            lines.push((named.start_position().row + 1) as u32);
+            let first = named.start_position().row as u32 + 1;
+            let last = node.end_position().row as u32 + 1;
+            lines.push(first..=last);
         }
     });
     lines

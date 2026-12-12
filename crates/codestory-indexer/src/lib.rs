@@ -17435,7 +17435,7 @@ pub(crate) mod projection;
 use projection::*;
 pub use projection::{
     CALLABLE_OUTLINE_SIGNATURE_TAG, CALLABLE_SHAPE_SIGNATURE_TAG, ParsedCallableBodySpan,
-    StatementGroups, parsed_callable_body_spans,
+    StatementGroups, named_callable_spans, parsed_callable_body_spans,
 };
 
 fn hash_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> i64 {

@@ -13443,6 +13443,7 @@ fn trail_production_scope_honours_every_classified_test_or_bench_marker() -> Res
         "crates/engine/benchmark/run.rs",
         "src/spec/thing.rs",
         "src/fixtures/thing.rs",
+        "pkg/test_util.py",
         "pkg/util_test.py",
         "pkg/worker_test.go",
         "vendor/dep/worker_test.go",

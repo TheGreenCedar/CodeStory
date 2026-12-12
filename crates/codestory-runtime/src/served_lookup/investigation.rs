@@ -13,11 +13,49 @@ fn word_boundary(c: char) -> bool {
 }
 
 pub(super) fn literal_names(question: &str) -> impl Iterator<Item = &str> {
-    question.split(word_boundary).filter(|s| {
+    let quoted = question
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| !s.is_empty() && !s.contains(word_boundary));
+    quoted.chain(question.split(word_boundary).filter(|s| {
         *s == question.trim()
             || s.contains('_')
             || (s.chars().any(char::is_lowercase) && s.chars().skip(1).any(char::is_uppercase))
-    })
+    }))
+}
+
+// An identifier in the question outweighs a generic word in prose.
+// Keep a verified requested implementation with its index evidence.
+fn changed_targets<'a>(
+    result: &'a callable_search::CallableSearchOutcome,
+    question: &str,
+) -> Option<Vec<(&'a str, &'a str)>> {
+    if result.rejected.is_empty() {
+        return None;
+    }
+    let mut words: HashSet<_> = literal_names(question).filter(|s| s.len() >= 3).collect();
+    let explicit = !words.is_empty();
+    if !explicit {
+        words.extend(question.split(word_boundary).filter(|s| s.len() >= 3));
+    }
+    let requested = |path: &str, name: &str| {
+        super::source_candidates::matches_name(Path::new(path), short_name(name), &words)
+    };
+    if result
+        .hits
+        .iter()
+        .any(|hit| requested(&hit.path, &hit.name))
+    {
+        return None;
+    }
+    let files: Vec<_> = result
+        .rejected
+        .iter()
+        .filter(|(path, name)| requested(path, name))
+        .map(|(path, name)| (path.as_str(), short_name(name)))
+        .collect();
+    (explicit || !files.is_empty()).then_some(files)
 }
 
 pub fn find_implementations(
@@ -79,9 +117,31 @@ pub fn find_implementations(
             }
             append_sections(&mut explicit.text, &[&related, &mentions], max_bytes);
         }
+        if let Some(names) = explicit.answered_names(question) {
+            if remaining_hits > 0
+                && question.split(word_boundary).any(|term| {
+                    term.eq_ignore_ascii_case("test") || term.eq_ignore_ascii_case("tests")
+                })
+            {
+                let mut tests = String::new();
+                append_test_mentions(
+                    &mut tests,
+                    root,
+                    file_globs,
+                    &names,
+                    &BTreeSet::new(),
+                    remaining_hits,
+                );
+                append_sections(&mut explicit.text, &[&tests], max_bytes);
+            }
+            supplemental = Some(String::new());
+        }
         // Never turn an exhausted finite budget into the zero (unlimited) sentinel.
         remaining_bytes = max_bytes.saturating_sub(explicit.text.len());
-        if remaining_hits == 0 && index.is_none() && (max_bytes == 0 || remaining_bytes > 0) {
+        if (remaining_hits == 0 || supplemental.as_deref() == Some(""))
+            && index.is_none()
+            && (max_bytes == 0 || remaining_bytes > 0)
+        {
             return Ok((
                 lookup_reply(
                     "No complete index; relationships unavailable.\n".into(),
@@ -103,10 +163,15 @@ pub fn find_implementations(
         }
         let max_bytes = remaining_bytes;
         let unavailable = || {
-            (LookupReply {
-            text: "Implementation index unavailable. Run codestory-cli index --core-only for this project to prepare it.\n".into(),
-            refresh_recommended: true,
-        }, Some(question.to_owned()))
+            (
+                lookup_reply(
+                    "Implementation index unavailable.\n".into(),
+                    max_bytes,
+                    None,
+                    &[],
+                ),
+                Some(question.to_owned()),
+            )
         };
         let Some(mut index) = index else {
             return Ok(unavailable());
@@ -143,6 +208,17 @@ pub fn find_implementations(
                     .iter()
                     .any(|absent| term.eq_ignore_ascii_case(absent))
             });
+        // A changed definition can fall out of the verified set while a
+        // generic match still survives. Look for the requested name in live
+        // source before settling for that weaker result.
+        if !named_missing && let Some(changed) = changed_targets(&result, question) {
+            let live = super::source_candidates::live_candidates(
+                root, question, file_globs, limit, body_lines, max_bytes, &changed,
+            )?;
+            if live.named || result.hits.is_empty() {
+                return Ok((lookup_reply(live.text, max_bytes, None, &[]), None));
+            }
+        }
         let mut out = String::new();
         if named_missing {
             let _ = writeln!(
@@ -157,7 +233,7 @@ pub fn find_implementations(
         let line_budget = body_lines.unwrap_or(0);
         let mut remaining = line_budget.div_ceil(3);
         let mut exact_first = false;
-        let mut stale = result.stale_candidates;
+        let mut stale = result.rejected.len();
         for hit in &result.hits {
             let Some(home) = index.open(root, hit.file_id) else {
                 stale += 1;
@@ -313,8 +389,9 @@ pub fn find_implementations(
             remaining_hits,
             body_lines.map(|_| explicit.bodies.remaining),
             remaining_bytes,
+            &[],
         )?;
-        reply.text = bound_reply(format!("{}{live}", reply.text), remaining_bytes, &[]);
+        reply.text = bound_reply(format!("{}{}", reply.text, live.text), remaining_bytes, &[]);
     }
     if !explicit.text.is_empty() {
         reply.text.insert_str(0, &explicit.text);
@@ -947,7 +1024,13 @@ fn append_test_mentions(
     let Ok(canonical) = root.canonicalize() else {
         return;
     };
-    let symbols: Vec<_> = names.iter().map(|s| test_name_key(s)).collect();
+    // A class import on its own says nothing about the requested method.
+    // Keep the owner's spelling for file selection, then show the member.
+    let symbols: Vec<_> = names
+        .iter()
+        .flat_map(|s| s.split('.'))
+        .map(test_name_key)
+        .collect();
     let mut tests = Vec::new();
     let mut bounded_scan = false;
     for (i, path) in files.enumerate() {
@@ -978,12 +1061,20 @@ fn append_test_mentions(
             bounded_scan = true;
             continue;
         };
+        let members: Vec<_> = names
+            .iter()
+            .filter_map(|name| match name.split_once('.') {
+                Some((owner, member)) => word_offset(text, owner).map(|_| member),
+                None => Some(name.as_str()),
+            })
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
         for (i, line) in text.lines().enumerate() {
-            if names.iter().any(|name| word_offset(line, name).is_some()) {
+            if members.iter().any(|name| word_offset(line, name).is_some()) {
                 if count == 0 {
-                    out.push_str(
-                        "Test source mentioning a changed name (text matches, unexecuted):\n",
-                    );
+                    out.push_str("Test source mentioning a name (text matches, unexecuted):\n");
                 }
                 let _ = writeln!(
                     out,

@@ -3841,6 +3841,7 @@ impl NormalizedRolePath {
             || file_name.ends_with("_test.go")
             || file_name.ends_with("_test.rs")
             || file_name.ends_with("_tests.rs")
+            || (file_name.starts_with("test_") && file_name.ends_with(".py"))
             || file_name.ends_with("_test.py")
             || file_name.ends_with("_tests.py")
             || file_name.ends_with("_test.ts")

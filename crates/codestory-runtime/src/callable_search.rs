@@ -40,7 +40,9 @@ pub(crate) struct CallableSearchOutcome {
     pub(crate) hits: Vec<CallableHit>,
     pub(crate) coverage: CallableCoverage,
     pub(crate) refresh_recommended: bool,
-    pub(crate) stale_candidates: usize,
+    /// Failed candidates are search hints only. Never return their offsets,
+    /// source or relationships.
+    pub(crate) rejected: Vec<(String, String)>,
     pub(crate) query_truncated: bool,
     pub(crate) absent_terms: Vec<String>,
 }
@@ -51,7 +53,7 @@ impl CallableSearchOutcome {
             hits: vec![],
             coverage,
             refresh_recommended: true,
-            stale_candidates: 0,
+            rejected: Vec::new(),
             query_truncated: false,
             absent_terms: Vec::new(),
         }
@@ -121,7 +123,7 @@ pub(crate) fn query(
             omitted_definitions: coverage.omitted_definitions,
         },
         refresh_recommended: false,
-        stale_candidates: 0,
+        rejected: Vec::new(),
         query_truncated: ranked.truncated || ranking_limit < limit,
         absent_terms: ranked.absent_terms,
     };
@@ -145,7 +147,7 @@ pub(crate) fn query(
                 break;
             }
         } else {
-            outcome.stale_candidates += 1;
+            outcome.rejected.push((candidate.path, candidate.name));
             outcome.refresh_recommended = true;
         }
     }
@@ -754,7 +756,7 @@ mod tests {
         fs::write(&primary, source.replace("amberSignal", "blackSignal")).unwrap();
         let stale = current_query(&storage, root, question, |path| path == "lib.rs");
         assert!(stale.hits.is_empty());
-        assert_eq!(stale.stale_candidates, 1);
+        assert_eq!(stale.rejected.len(), 1);
         assert!(stale.refresh_recommended);
         controller
             .run_indexing_blocking_without_runtime_refresh(IndexMode::Incremental)
