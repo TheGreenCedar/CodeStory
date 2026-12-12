@@ -12,11 +12,19 @@ A fresh plugin session can open with a short map of the indexed checkout. It sho
 - After an edit, `cs refs --changed` connects tracked changes to functions, callers and possible tests. It tells you which side of the edit matches the index.
 - Use `cs read path::Symbol` for numbered source. Batch several names or locations in one `read` or `refs` request. File filters narrow searches without exposing ignored files.
 
-### Smaller replies for known functions
+### Read a function without guessing its length
+
+Given a file and starting line, `cs read PATH:LINE` showed the complete function in **600 of 600** lookups across six languages. Reading 40 lines with `sed` covered 558. On those 558 matches, CodeStory returned **42.1% fewer text tokens** (94,556 vs. 163,171). A 10-line window used fewer tokens on short functions but covered only 303 of 600.
+
+The [comparison and raw counts](https://github.com/TheGreenCedar/CodeStory/issues/2653) use 60 public repository excerpts and count reply text with `o200k_base`. They exclude indexing, startup and model work. The optional startup map added a median of 91 tokens per checkout. When starting with a description alone, CodeStory ranked the target in the first five results 374 times out of 600, compared with 359 for a standalone keyword ranker.
+
+Smaller replies did not translate into lower total token use in a three-task Django pilot. With ordinary shell tools, agents used 504,327 tokens in total. Asking them to start with CodeStory raised that to 569,488 (+12.9%, including cached input). When given a choice, none of the three agents used CodeStory. This small sample cannot predict costs on other projects.
+
+### Upgrading from 0.17.7
 
 On 49 Python and Rust functions with decorators or attributes, `cs read` returned all 49 complete with their annotations. The 0.17.7 `snippet --function-body` command returned 48. Across the 48 both got right, the new replies contained **59.5% fewer bytes** (39,946 vs. 98,587). Every reply in that comparison was shorter.
 
-The [comparison](https://github.com/TheGreenCedar/CodeStory/issues/2653) used a known file and function name in 17 public repository excerpts on Apple Silicon. The commands include different surrounding context. The measurement covers command output only. Whole-task token use and speed remain unmeasured for this version.
+Both commands received the file and function name in 17 public repository excerpts on Apple Silicon. They include different surrounding context. A purpose-built `awk` script returned all 49 in 35,892 bytes, compared with 40,138 for CodeStory. The upgrade figure measures command output only.
 
 ### Search and navigation
 
