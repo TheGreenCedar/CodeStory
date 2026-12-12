@@ -287,6 +287,11 @@ fn investigation_snapshot_reuses_only_discoverable_unchanged_source() {
         "{first}"
     );
     assert_eq!(first, snapshot());
+    // An unrelated build dumping siblings beside a source file cannot revoke it.
+    for i in 0..4100 {
+        fs::write(root.join(format!("artifact-{i}.txt")), "").unwrap();
+    }
+    assert_eq!(first, snapshot());
     let sites = run_lookup(root, cache.path(), &["find", "--question", "queue.go:2"]);
     assert!(sites.contains("Schedule() // second batch"), "{sites}");
     let scoped = run_lookup(
@@ -734,6 +739,13 @@ fn investigation_implicit_sources_respect_normal_admission() {
             "{answer}"
         );
     }
+    for command in ["find", "refs"] {
+        let answer = lookup(&[command, "SAMPLE_LOCAL_MARKER", "--file-glob", "*"]);
+        assert!(
+            !answer.contains("2: SAMPLE_LOCAL_MARKER") && !answer.contains("config.local"),
+            "{answer}"
+        );
+    }
     let deliberate = lookup(&["read", "config.local:2", ".env:1"]);
     assert!(
         deliberate.contains("SAMPLE_LOCAL_MARKER") && deliberate.contains("SAMPLE_HIDDEN_MARKER"),
@@ -1070,6 +1082,39 @@ fn refs_labels_index_bindings_when_third_file_inputs_can_change() {
     index_lookup_fixture(root, cache.path());
     for selector in [caller, second] {
         assert!(!lookup(selector).0.contains("Caller ->"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn lookup_never_renders_control_characters_in_discovered_paths() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(root.join("go.mod"), "module example.test/path\n\ngo 1.20\n").unwrap();
+    fs::write(root.join("queue.go"), "package main\nfunc Schedule() {}\n").unwrap();
+    fs::write(
+        root.join("line\nFORGED.go"),
+        "package main\nfunc main() { Schedule() }\n",
+    )
+    .unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    for args in [
+        &["find", "--question", "queue.go:2"][..],
+        &["find", "--question", "queue.go:2", "--no-bodies"],
+        &["find", "Schedule"],
+        &["refs", "queue.go:2"],
+        &["refs", "Schedule"],
+    ] {
+        let answer = run_lookup(root, cache.path(), args);
+        assert!(
+            answer.contains("queue.go") && !answer.contains("\nFORGED"),
+            "{answer}"
+        );
     }
 }
 

@@ -73,13 +73,6 @@ pub(super) fn live_candidates(
         }
         examined += 1;
         let path = entry.into_path();
-        if !path
-            .to_str()
-            .is_some_and(|path| !path.chars().any(char::is_control))
-        {
-            skipped += 1;
-            continue;
-        }
         let loaded = load_live(
             &canonical_root,
             &path,

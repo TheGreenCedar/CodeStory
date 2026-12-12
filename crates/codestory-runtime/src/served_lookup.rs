@@ -1034,13 +1034,14 @@ fn live_walk(
     root: &Path,
     file_globs: &[String],
 ) -> Result<impl Iterator<Item = PathBuf>, ApiError> {
-    let mut walk = walk_live_source(root);
-    if let Some(scope) = lookup_scope(root, file_globs)? {
-        walk.overrides(scope);
-    }
-    Ok(walk.build().filter_map(|entry| {
+    // An override on WalkBuilder would give a positive glob precedence over
+    // .gitignore. Apply it only to files admitted by the ordinary walk.
+    let scope = lookup_scope(root, file_globs)?;
+    Ok(walk_live_source(root).build().filter_map(move |entry| {
         let entry = entry.ok()?;
-        entry.file_type()?.is_file().then(|| entry.into_path())
+        (entry.file_type()?.is_file()
+            && in_scope(scope.as_ref(), entry.path().strip_prefix(root).ok()?))
+        .then(|| entry.into_path())
     }))
 }
 
@@ -1064,7 +1065,10 @@ fn lookup_scope(
 }
 
 fn in_scope(scope: Option<&ignore::overrides::Override>, path: &Path) -> bool {
-    scope.is_none_or(|scope| !scope.matched(path, false).is_ignore())
+    // A discovered filename must fit on one unambiguous, copyable source row.
+    path.to_str()
+        .is_some_and(|s| !s.chars().any(char::is_control))
+        && scope.is_none_or(|scope| !scope.matched(path, false).is_ignore())
 }
 
 fn live_paths(root: &Path, file_globs: &[String]) -> Result<Vec<String>, ApiError> {
@@ -1455,7 +1459,7 @@ impl<'a> Index<'a> {
             return None;
         };
         if !in_scope(self.scope, &relative)
-            || (self.implicit && !explicit_source::discoverable_path(root, &absolute, &relative))
+            || !explicit_source::discoverable_path(root, &absolute, &relative)
         {
             return None;
         }

@@ -15,7 +15,6 @@ const NAME_ENTRIES: usize = 20_000;
 const NAME_FILES: usize = 4_096;
 const NAME_PARSE_FILES: usize = 24;
 const PATH_DEPTH: usize = 24;
-const PATH_ENTRIES: usize = 4_096;
 
 pub(super) struct ExplicitReply {
     pub text: String,
@@ -302,9 +301,8 @@ fn read_path(
     Some((project_path(root, &absolute), text.to_owned()))
 }
 
-/// Use the ordinary ignore stack for implicit reads, with the walk confined
-/// to the requested file and its ancestors. Count sibling directory entries
-/// first because the ignore iterator skips unmatched entries before yielding.
+/// Check the same ignore stack as a normal lookup. Descend only through
+/// ancestors of the requested path. Unrelated siblings do not affect admission.
 pub(crate) fn discoverable_path(root: &Path, absolute: &Path, relative: &Path) -> bool {
     let depth = relative.components().count();
     if depth == 0
@@ -313,19 +311,10 @@ pub(crate) fn discoverable_path(root: &Path, absolute: &Path, relative: &Path) -
     {
         return false;
     }
-    let mut budget = PATH_ENTRIES;
     for directory in absolute.ancestors().skip(1).take(depth) {
         if !std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir()) {
             return false;
         }
-        let Ok(entries) = directory.read_dir() else {
-            return false;
-        };
-        let count = entries.take(budget + 1).count();
-        let Some(remaining) = budget.checked_sub(count) else {
-            return false;
-        };
-        budget = remaining;
     }
     let target = absolute.to_path_buf();
     walk_live_source(root)
