@@ -1,28 +1,29 @@
 use super::*;
-use crate::callable_search::{self, CallableCoverage};
+use crate::callable_search::{self, CallableCoverage, short_name};
 use std::ops::Range;
 
 const MAX_RESULTS: usize = 20;
-
-fn short_name(name: &str) -> &str {
-    name.rsplit(['.', ':']).next().unwrap_or(name)
-}
 
 fn word_boundary(c: char) -> bool {
     !c.is_alphanumeric() && c != '_'
 }
 
 pub(super) fn literal_names(question: &str) -> impl Iterator<Item = &str> {
-    let quoted = question
+    let mut quoted = question
         .split('`')
         .skip(1)
         .step_by(2)
         .filter(|s| !s.is_empty() && !s.contains(word_boundary));
-    quoted.chain(question.split(word_boundary).filter(|s| {
-        *s == question.trim()
-            || s.contains('_')
-            || (s.chars().any(char::is_lowercase) && s.chars().skip(1).any(char::is_uppercase))
-    }))
+    // One quoted name is a useful anchor. A list of quoted values still
+    // participates in ordinary text search.
+    let anchor = quoted.next().filter(|_| quoted.next().is_none());
+    anchor
+        .into_iter()
+        .chain(question.split(word_boundary).filter(|s| {
+            *s == question.trim()
+                || s.contains('_')
+                || (s.chars().any(char::is_lowercase) && s.chars().skip(1).any(char::is_uppercase))
+        }))
 }
 
 // An identifier in the question outweighs a generic word in prose.
@@ -232,9 +233,10 @@ pub fn find_implementations(
         let mut first_source = None;
         let line_budget = body_lines.unwrap_or(0);
         let mut remaining = line_budget.div_ceil(3);
+        let exact = callable_search::single_named_hit(&result.hits, question);
         let mut exact_first = false;
         let mut stale = result.rejected.len();
-        for hit in &result.hits {
+        for (position, hit) in result.hits.iter().enumerate() {
             let Some(home) = index.open(root, hit.file_id) else {
                 stale += 1;
                 continue;
@@ -267,22 +269,14 @@ pub fn find_implementations(
             }
             let slots = result.hits.len() + 1 - roots.len();
             if roots.len() == 1 {
-                let name = short_name(&hit.name);
-                exact_first = !name.is_empty()
-                    && question.split(word_boundary).any(|word| word == name)
-                    && result
-                        .hits
-                        .iter()
-                        .filter(|h| short_name(&h.name) == name)
-                        .count()
-                        == 1;
+                exact_first = exact == Some(position);
             }
             let share = if exact_first && roots.len() == 1 {
                 remaining
             } else {
-                remaining.div_ceil(slots)
+                remaining.div_ceil(slots).min(40)
             };
-            let lines = share.min(40).min(body.lines().count());
+            let lines = share.min(body.lines().count());
             remaining -= lines;
             excerpts.push(Excerpt {
                 home,

@@ -239,8 +239,10 @@ fn rank_windows<'a>(
     let mut helpers = HashSet::new();
     let mut parsed = 0;
     let mut found = false;
+    // Only a single target can replace the rest of the question with
+    // its helpers. Keep all the search clues when comparing names.
     for (i, file) in files.iter_mut().enumerate() {
-        if parsed == PARSE_LIMIT || (i >= direct && names.is_empty()) {
+        if names.len() != 1 || parsed == PARSE_LIMIT {
             break;
         }
         if i >= direct && !names.iter().any(|name| file.text.contains(name)) {
@@ -636,6 +638,33 @@ mod tests {
     }
 
     #[test]
+    fn multiple_names_keep_the_words_that_distinguish_the_implementations() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::write(root.join("a.py"), "def read_item(): return local()\n").unwrap();
+        std::fs::write(
+            root.join("b.py"),
+            "def load_item(): return remote(timeout)\n",
+        )
+        .unwrap();
+        let reply = live_candidates(
+            root,
+            "Which of read_item and load_item sets the remote timeout?",
+            &[],
+            1,
+            Some(10),
+            7500,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            reply.text.contains("return remote(timeout)"),
+            "{}",
+            reply.text
+        );
+    }
+
+    #[test]
     fn quoted_code_names_survive_the_prose_filter() {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
@@ -643,6 +672,29 @@ mod tests {
         let reply =
             live_candidates(root, "What does `set` do?", &[], 1, Some(8), 7500, &[]).unwrap();
         assert!(reply.text.contains("return apply(n)"), "{}", reply.text);
+
+        // Issue reports commonly quote values. They need not be functions.
+        std::fs::write(root.join("routes.py"), "def path(x): return x\n").unwrap();
+        std::fs::write(
+            root.join("upload.py"),
+            "def send(): return upload_remote_file(path, name)\n",
+        )
+        .unwrap();
+        let report = live_candidates(
+            root,
+            "Remote file upload fails with `path` and `name`",
+            &[],
+            1,
+            Some(8),
+            7500,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            report.text.contains("upload_remote_file"),
+            "{}",
+            report.text
+        );
     }
 
     #[test]

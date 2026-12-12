@@ -104,7 +104,7 @@ pub(crate) fn query(
             &cancelled,
         )
         .map(|ranked| (reader.coverage, ranked));
-    let (coverage, ranked) = match read {
+    let (coverage, mut ranked) = match read {
         Ok(ranked) => ranked,
         Err(error) => {
             check_cancel(&cancelled)?;
@@ -127,6 +127,11 @@ pub(crate) fn query(
         query_truncated: ranked.truncated || ranking_limit < limit,
         absent_terms: ranked.absent_terms,
     };
+    // A short wrapper or test may score above the declaration it uses.
+    // Prefer an unambiguous name before applying even a one-result limit.
+    if let Some(i) = single_named_hit(&ranked.hits, question) {
+        ranked.hits[..=i].rotate_right(1);
+    }
     let mut remaining_bytes = MAX_SOURCE_VERIFICATION_BYTES;
     let mut files = HashMap::new();
     for candidate in ranked.hits {
@@ -154,6 +159,23 @@ pub(crate) fn query(
     outcome.query_truncated |= ranked.has_more && outcome.hits.len() < ranking_limit;
     check_cancel(&cancelled)?;
     Ok(outcome)
+}
+
+pub(crate) fn short_name(name: &str) -> &str {
+    name.rsplit(['.', ':']).next().unwrap_or(name)
+}
+
+pub(crate) fn single_named_hit(hits: &[CallableHit], question: &str) -> Option<usize> {
+    let words = question
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+        .collect::<std::collections::HashSet<_>>();
+    let mut matching = hits
+        .iter()
+        .enumerate()
+        .filter(|(_, hit)| words.contains(short_name(&hit.name)));
+    let (index, _) = matching.next()?;
+    matching.next().is_none().then_some(index)
 }
 
 fn check_cancel(cancelled: &impl Fn() -> bool) -> std::result::Result<(), ApiError> {

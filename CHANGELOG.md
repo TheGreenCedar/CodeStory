@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Looking up a single function by name can show its full body ahead of shorter tests that call it. Questions comparing several names keep the surrounding words in the search.
+- Python type stubs can be indexed alongside executable files without treating stub calls as runtime evidence.
 - Indexing now handles chained calls such as `build().first().second()` in Swift and PHP, including in development builds.
 - After a Python index refresh, looking up a decorator shows its definition. Uses of the decorator count as references.
 - Ask `cs find --question` about a Python method by its class and name, such as `Queue.run`, to distinguish it from other methods called `run`. Before indexing or after an edit, a lookup can show the current definition, a helper and matching tests. Live text matches are separate from verified calls.

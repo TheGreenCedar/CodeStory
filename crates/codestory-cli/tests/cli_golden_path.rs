@@ -441,6 +441,52 @@ fn investigation_gives_an_exact_declaration_room_before_related_results() {
 }
 
 #[test]
+fn investigation_keeps_the_named_function_ahead_of_a_short_test() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("billing.py"),
+        format!(
+            "def totaldue(amount):\n{}    return amount - 7\n",
+            "    amount += 1\n".repeat(50)
+        ),
+    )
+    .unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(
+        root.join("tests/test_billing.py"),
+        "from billing import totaldue\ndef test_totaldue():\n    assert totaldue(1) == 44\n",
+    )
+    .unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    for limit in ["1", "6"] {
+        let reply = run_lookup(
+            root,
+            cache.path(),
+            &[
+                "find",
+                "--question",
+                "totaldue",
+                "--limit",
+                limit,
+                "--max-bytes",
+                "6000",
+            ],
+        );
+        assert!(
+            reply.contains("1. billing.py:1-52 totaldue")
+                && reply.contains("52:     return amount - 7"),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
 fn investigation_follows_a_moved_implementation_before_refresh() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();
