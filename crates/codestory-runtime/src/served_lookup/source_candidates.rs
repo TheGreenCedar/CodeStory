@@ -6,7 +6,9 @@ const ENTRY_LIMIT: usize = 4_096;
 const FILE_LIMIT: usize = 384;
 const FILE_BYTES: usize = 192 * 1024;
 const SCAN_BYTES: usize = 12 * 1024 * 1024;
-const TERM_LIMIT: usize = 20;
+type TermMask = u128;
+const TERM_LIMIT: usize = TermMask::BITS as usize;
+const NAME_LIMIT: usize = 20;
 const PARSE_LIMIT: usize = 8;
 const HELPER_LIMIT: usize = 12;
 const WINDOWS_PER_FILE: usize = 4;
@@ -18,14 +20,15 @@ struct Window {
     line: usize,
     first: usize,
     end: usize,
-    exact: u32,
-    nearby: u32,
+    exact: TermMask,
+    nearby: TermMask,
 }
 
 struct CandidateFile {
     path: PathBuf,
     text: String,
-    path_terms: u32,
+    path_terms: TermMask,
+    file_terms: TermMask,
     windows: Vec<Window>,
 }
 
@@ -60,7 +63,7 @@ pub(super) fn live_candidates(
     let names: HashSet<_> = super::investigation::literal_names(question)
         .chain(changed.iter().map(|&(_, name)| name))
         .filter(|s| s.len() >= 2)
-        .take(TERM_LIMIT)
+        .take(NAME_LIMIT)
         .collect();
     if terms.is_empty() && names.is_empty() {
         out.push_str("No searchable terms in the question. Try an exact name or path.\n");
@@ -72,12 +75,15 @@ pub(super) fn live_candidates(
     let canonical_root = root.canonicalize().map_err(|err| {
         ApiError::invalid_argument(format!("Could not resolve the project: {err}"))
     })?;
+    // The words inside a single identifier aren't independent path clues.
+    // "get" in getRows shouldn't promote every getter ahead of the source.
+    let path_terms = (!names.contains(question.trim())).then_some(&terms);
     let Scan {
         mut files,
         direct,
         skipped,
         limited,
-    } = scan_sources(root, &canonical_root, file_globs, changed)?;
+    } = scan_sources(root, &canonical_root, file_globs, changed, path_terms)?;
     let read = files.len();
     let ranked = rank_windows(root, &mut files, direct, &names, &terms);
     let mut storage = Vec::new();
@@ -152,6 +158,7 @@ fn scan_sources(
     canonical_root: &Path,
     file_globs: &[String],
     changed: &[(&str, &str)],
+    path_terms: Option<&HashMap<String, TermMask>>,
 ) -> Result<Scan, ApiError> {
     // Count visited directories as well as files so a sparse glob also has
     // a work limit. Match the ordinary live walk's ignore configuration.
@@ -181,8 +188,9 @@ fn scan_sources(
         }
     }
     let direct = files.len();
+    let mut paths = Vec::new();
     for (number, entry) in walk.build().enumerate() {
-        if number == ENTRY_LIMIT || examined == FILE_LIMIT || bytes == SCAN_BYTES {
+        if number == ENTRY_LIMIT || (path_terms.is_none() && paths.len() + examined == FILE_LIMIT) {
             limited = true;
             break;
         }
@@ -202,6 +210,24 @@ fn scan_sources(
         let path = entry.into_path();
         if files[..direct].iter().any(|f| f.path == path) {
             continue;
+        }
+        paths.push(path);
+    }
+    // Allocate the same read budget after seeing path clues, so the
+    // checkout's directory order doesn't decide what an agent can find.
+    if let Some(terms) = path_terms {
+        paths.sort_by_cached_key(|path| {
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            (
+                Reverse(tokens(&relative.to_string_lossy(), terms).count_ones()),
+                !implementation_file(relative),
+            )
+        });
+    }
+    for path in paths {
+        if examined == FILE_LIMIT || bytes == SCAN_BYTES {
+            limited = true;
+            break;
         }
         examined += 1;
         let loaded = load_live(
@@ -231,29 +257,28 @@ fn rank_windows<'a>(
     files: &'a mut [CandidateFile],
     direct: usize,
     names: &HashSet<&str>,
-    terms: &HashMap<String, u32>,
+    terms: &HashMap<String, TermMask>,
 ) -> Vec<(&'a CandidateFile, &'a Window)> {
     let mut frequency = [0usize; TERM_LIMIT];
     // One bounded set of bytes supplies both the requested definition and
     // the helpers it now mentions, independent of directory traversal order.
     let mut helpers = HashSet::new();
-    let mut parsed = 0;
-    let mut definitions = 0;
-    for (i, file) in files.iter_mut().enumerate() {
-        if names.is_empty() || parsed == PARSE_LIMIT {
-            break;
+    let mut focused = false;
+    if !names.is_empty() {
+        let mut candidates = files
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, file)| *i < direct || names.iter().any(|name| file.text.contains(name)));
+        let mut definitions = 0;
+        for (_, file) in candidates.by_ref().take(PARSE_LIMIT) {
+            file.parse_definitions(root, names, &mut helpers);
+            definitions += file.windows.len();
         }
-        if i >= direct && !names.iter().any(|name| file.text.contains(name)) {
-            continue;
-        }
-        parsed += 1;
-        file.parse_definitions(root, names, &mut helpers);
-        definitions += file.windows.len();
+        // A proposed name in a comment isn't a second definition. If
+        // we couldn't check all candidates, keep the other clues too.
+        focused = (names.len() == 1 && definitions > 0)
+            || (definitions == 1 && candidates.next().is_none());
     }
-
-    // A request can name both a proposed function and the one to copy.
-    // Focus on the existing definition only when we can distinguish it.
-    let focused = definitions == 1 || (names.len() == 1 && definitions > 0);
     for file in files.iter_mut() {
         let lines = file.text.lines().collect::<Vec<_>>();
         if focused {
@@ -269,28 +294,38 @@ fn rank_windows<'a>(
             for (offset, count) in frequency.iter_mut().enumerate() {
                 *count += usize::from(present & (1 << offset) != 0);
             }
+            file.file_terms = present;
             file.path_terms = tokens(&project_path(root, &file.path), terms);
             file.windows = ranked_windows(&masks, &lines, names);
         }
     }
-    let weights = frequency.map(|count| (files.len() + 1).div_ceil(count + 1).min(8));
+    // Count distinct files, not occurrences. Repetition in a fixture
+    // shouldn't make it outweigh several independent clues in a source file.
+    let weights = frequency.map(|count| ((files.len() + 1) / (count + 1)).ilog2() + 1);
+    let score = |mut mask: TermMask| {
+        let mut sum = 0;
+        while mask != 0 {
+            sum += weights[mask.trailing_zeros() as usize];
+            mask &= mask - 1;
+        }
+        sum
+    };
     let mut ranked = files
         .iter()
         .flat_map(|file| file.windows.iter().map(move |window| (file, window)))
         .collect::<Vec<_>>();
-    ranked.sort_unstable_by_key(|&(file, window)| {
-        let score = |mask: u32| {
-            weights
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| mask & (1 << i) != 0)
-                .map(|(_, w)| w)
-                .sum::<usize>()
-        };
-        let priority =
-            score(window.nearby) + score(window.exact) + score(file.path_terms & window.nearby);
+    ranked.sort_by_cached_key(|&(file, window)| {
+        let relative = file.path.strip_prefix(root).unwrap_or(&file.path);
+        let mut priority = score(file.file_terms)
+            + 2 * score(file.path_terms)
+            + score(window.nearby)
+            + score(window.exact);
+        if !focused && !implementation_file(relative) {
+            priority /= 2;
+        }
         (
-            !window.named,
+            Reverse(window.named.then_some(window.exact.count_ones())),
+            !window.named && !focused && names.len() != 1 && window.line != file.windows[0].line,
             Reverse(priority),
             Reverse(window.nearby.count_ones()),
             &file.path,
@@ -299,6 +334,15 @@ fn rank_windows<'a>(
     });
 
     ranked
+}
+
+fn implementation_file(path: &Path) -> bool {
+    use codestory_store::FileRole;
+    codestory_workspace::has_supported_source_route(path)
+        && matches!(
+            FileRole::classify_path(path),
+            FileRole::Source | FileRole::Entrypoint
+        )
 }
 
 fn is_test(path: &Path) -> bool {
@@ -319,6 +363,7 @@ impl CandidateFile {
             text,
             windows: Vec::new(),
             path_terms: 0,
+            file_terms: 0,
         }
     }
 
@@ -408,7 +453,7 @@ fn related_windows(
             line,
             first: line,
             end,
-            exact: u32::from(helper),
+            exact: TermMask::from(helper),
             nearby: 0,
         });
         if found.len() == WINDOWS_PER_FILE {
@@ -462,7 +507,7 @@ pub(super) fn load_live<'a>(
     std::str::from_utf8(bytes).ok()
 }
 
-fn ranked_windows(masks: &[u32], lines: &[&str], names: &HashSet<&str>) -> Vec<Window> {
+fn ranked_windows(masks: &[TermMask], lines: &[&str], names: &HashSet<&str>) -> Vec<Window> {
     let mut best: Vec<Window> = Vec::new();
     let key = |window: &Window| {
         (
@@ -476,8 +521,9 @@ fn ranked_windows(masks: &[u32], lines: &[&str], names: &HashSet<&str>) -> Vec<W
         if exact == 0 {
             continue;
         }
-        let mut first = line.saturating_sub(RADIUS);
-        let mut end = (line + RADIUS + 1).min(lines.len());
+        let radius = if names.len() == 1 { RADIUS } else { 2 * RADIUS };
+        let mut first = line.saturating_sub(radius);
+        let mut end = (line + radius + 1).min(lines.len());
         let nearby = masks[first..end].iter().fold(0, |all, mask| all | mask);
         let named = !names.is_empty()
             && source.contains('(')
@@ -518,7 +564,7 @@ fn ranked_windows(masks: &[u32], lines: &[&str], names: &HashSet<&str>) -> Vec<W
     best
 }
 
-pub(super) fn question_terms(question: &str) -> HashMap<String, u32> {
+pub(super) fn question_terms(question: &str) -> HashMap<String, TermMask> {
     let mut terms = HashMap::new();
     visit_words(question, |word| {
         let term = normalized(word);
@@ -571,7 +617,7 @@ fn normalized(word: &str) -> String {
     lower
 }
 
-pub(super) fn tokens(text: &str, terms: &HashMap<String, u32>) -> u32 {
+pub(super) fn tokens(text: &str, terms: &HashMap<String, TermMask>) -> TermMask {
     let mut matches = 0;
     visit_words(text, |word| {
         matches |= terms.get(&normalized(word)).copied().unwrap_or(0)
@@ -736,6 +782,29 @@ mod tests {
         .unwrap();
         let prose = lookup("Where does parseToken validate input?", 1);
         assert!(prose.contains("Parser.java"), "{prose}");
+    }
+
+    #[test]
+    fn a_long_report_can_identify_code_beyond_its_template() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::write(
+            root.join("README.md"),
+            "report problems with the latest release\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("storage.rs"),
+            "fn write() { buffer.flush_journal(); }\n",
+        )
+        .unwrap();
+        let report = "Please report problems with the latest release including operating system version, build type, dependencies, steps, current behavior, expected result, previous attempts, logs, environment, and additional context. Writing fails during buffer.flush_journal() in storage.rs";
+        let reply = live_candidates(root, report, &[], 1, Some(10), 6000, &[]).unwrap();
+        assert!(
+            reply.text.contains("buffer.flush_journal()"),
+            "{}",
+            reply.text
+        );
     }
 
     #[test]

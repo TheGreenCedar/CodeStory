@@ -498,7 +498,7 @@ fn investigation_follows_a_moved_implementation_before_refresh() {
     .unwrap();
     fs::write(
         root.join("stats.py"),
-        "def process(items):\n    return len(items)\n",
+        "# TODO: implement cancel_jobs\ndef process(items):\n    return len(items)\n",
     )
     .unwrap();
     run_cli_json(

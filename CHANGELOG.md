@@ -2,14 +2,12 @@
 
 ## Unreleased
 
-- Rust indexing keeps a local type and its methods together when another module defines an associated type with the same name.
-- Looking up a single function by name can show its full body ahead of shorter tests that call it. Questions comparing several names keep the surrounding words in the search.
-- Python type stubs can be indexed alongside executable files without treating stub calls as runtime evidence.
-- Indexing now handles chained calls such as `build().first().second()` in Swift and PHP, including in development builds.
-- After a Python index refresh, looking up a decorator shows its definition. Uses of the decorator count as references.
-- Ask `cs find --question` about a Python method by its class and name, such as `Queue.run`, to distinguish it from other methods called `run`. Before indexing or after an edit, a lookup can show the current definition, a helper and matching tests. Live text matches are separate from verified calls.
+- Before indexing or immediately after an edit, `cs find --question` can show the current implementation, a helper and matching tests together. The reply labels live text separately from verified calls.
+- Ask about a function by name to see its body ahead of shorter tests that call it. For long functions, the excerpt favors a complete branch that fits the reply. In Python, include the class name, as in `Queue.run`, to distinguish methods with the same name.
+- When you paste a long issue report into an unindexed checkout, lookup uses clues from the report to choose which files to read and which passages to show.
+- Python indexing recognizes decorator uses as references and keeps calls in type stubs out of runtime evidence. Rust methods stay attached to the local type when another module defines an associated type of the same name.
+- Fixed a crash in development builds when indexing chained calls such as `build().first().second()` in Swift and PHP.
 - Rerun `codestory-cli setup` for your host to get examples that call its installed launcher even when `cs` is missing from your shell path.
-- When a long function matches `cs find --question`, the excerpt now favors a complete branch or group of statements that fits the reply, so you can see which condition leads to a result. Before indexing, an exact code name can now bring up its declaration and body ahead of places that only mention it.
 
 ## 0.18.0
 
