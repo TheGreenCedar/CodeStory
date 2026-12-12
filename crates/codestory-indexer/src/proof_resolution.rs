@@ -15157,19 +15157,17 @@ impl PythonProjectionIndex {
                 }
             }
         }
-        for record in records
-            .iter()
-            .filter(|record| record.file.language == "python")
-        {
+        // Stubs are searchable. Only runtime files can supply imports or
+        // package ancestry for an exact Python call.
+        let runtime_sources = records.iter().filter(|record| {
+            record.file.language == "python"
+                && record
+                    .path
+                    .extension()
+                    .is_some_and(|extension| extension == "py")
+        });
+        for record in runtime_sources.clone() {
             count_python_resolution_work(1);
-            if record
-                .path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                != Some("py")
-            {
-                continue;
-            }
             let Some(directory) = record.path.parent() else {
                 continue;
             };
@@ -15233,10 +15231,7 @@ impl PythonProjectionIndex {
             candidates.indexed.sort();
             candidates.indexed.dedup();
         }
-        for record in records
-            .iter()
-            .filter(|record| record.file.language == "python")
-        {
+        for record in runtime_sources {
             if let Some(ancestry) = python_prepared_package_ancestry(
                 &record.path,
                 &index.package_markers,

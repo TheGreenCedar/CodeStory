@@ -6577,6 +6577,43 @@ fn python_same_file_calls_under_symlinked_package_do_not_abort_publication() -> 
 }
 
 #[test]
+fn python_stubs_can_be_indexed_without_proving_runtime_calls() -> anyhow::Result<()> {
+    let project = tempfile::tempdir()?;
+    let mut store = Store::new_in_memory()?;
+    index_files(
+        project.path(),
+        &mut store,
+        &[
+            (
+                "service.py",
+                "def active(): return True\ndef run(): return active()\n",
+            ),
+            ("types.pyi", "def stub(): ...\ndef check(): return stub()\n"),
+            (
+                "alt.PY",
+                "def other(): return False\ndef call(): return other()\n",
+            ),
+        ],
+    )?;
+    rematerialize_proof_resolution_projection(&mut store, &publication(1))?;
+    store.validate_proof_resolution_publication(&publication(1))?;
+    let facts = store.get_proof_resolution_facts()?;
+    let named = |name| {
+        facts
+            .iter()
+            .find(|f| f.callsite.raw_target == name)
+            .unwrap()
+    };
+    assert_eq!(named("active").status, ProofResolutionStatus::Exact);
+    for name in ["stub", "other"] {
+        let fact = named(name);
+        assert_eq!(fact.status, ProofResolutionStatus::IncompleteDomain);
+        assert!(fact.target.is_none() && fact.evidence_chain.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn python_relative_imports_reject_parenthesized_one_name_forms() -> anyhow::Result<()> {
     for statement in [
         "from ..target import (target)",
