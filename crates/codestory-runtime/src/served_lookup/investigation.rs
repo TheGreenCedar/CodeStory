@@ -3,9 +3,17 @@ use super::*;
 use crate::callable_search::{
     self, CallableCoverage, is_test, literal_names, short_name, word_boundary,
 };
+use codestory_workspace::TrackedEditStatus;
 use std::ops::Range;
 
 const MAX_RESULTS: usize = 20;
+const MAX_HUNKS: usize = 32;
+
+#[derive(Clone, Copy)]
+struct Witnesses {
+    limit: usize,
+    show_source: bool,
+}
 
 // An identifier in the question outweighs a generic word in prose.
 // Keep a verified requested implementation with its index evidence.
@@ -115,7 +123,10 @@ pub fn find_implementations(
                     file_globs,
                     &names,
                     &BTreeSet::new(),
-                    remaining_hits,
+                    Witnesses {
+                        limit: remaining_hits,
+                        show_source: body_lines.is_some_and(|n| n > 0),
+                    },
                 );
                 if let Some(index) = &mut index
                     && direct.len() < remaining_hits
@@ -838,17 +849,38 @@ pub fn changed_relationships(
         if edits.omitted != 0 {
             let _ = writeln!(out, "{} changed paths omitted (--limit).", edits.omitted);
         }
-        let mut remaining = body_lines.unwrap_or(0);
+        let witnesses = Witnesses {
+            limit,
+            show_source: body_lines.is_some_and(|n| n > 0),
+        };
+        let mut patch = Patch {
+            remaining: body_lines,
+            max_bytes,
+            omitted: 0,
+            context: Vec::new(),
+        };
+        let mut relationships = String::new();
         let mut follow = None;
         let mut changed_names = BTreeSet::new();
         let mut modules = BTreeSet::new();
         for edit in edits.files {
-            let path = printable(&project_path(root, &root.join(&edit.path)));
-            let _ = writeln!(out, "== {path}");
-            if edit.conflicted {
-                out.push_str("Unresolved Git conflict; bindings unavailable.\n");
-                continue;
+            if max_bytes != 0 && out.len() > max_bytes {
+                break;
             }
+            let path = printable(&project_path(root, &root.join(&edit.path)));
+            let state = match edit.status {
+                TrackedEditStatus::Staged => "staged",
+                TrackedEditStatus::Unstaged => "unstaged",
+                TrackedEditStatus::Both => "staged and unstaged, combined",
+                TrackedEditStatus::Conflicted => {
+                    let _ = writeln!(
+                        out,
+                        "== {path}\nUnresolved Git conflict; bindings unavailable."
+                    );
+                    continue;
+                }
+            };
+            let _ = writeln!(out, "== {path} ({state})");
             let Ok(before) = edit.before else {
                 out.push_str("HEAD contents unavailable.\n");
                 continue;
@@ -900,83 +932,197 @@ pub fn changed_relationships(
                 out.push_str("No text difference between HEAD and worktree.\n");
                 continue;
             }
-            let old_lines: Vec<_> = old.lines().collect();
-            let new_lines: Vec<_> = new.lines().collect();
-            let mut old_ranges = Vec::new();
-            let mut new_ranges = Vec::new();
-            for (a, b) in hunks.iter().take(32) {
-                let _ = writeln!(
-                    out,
-                    "HEAD -{},{}  worktree +{},{}",
-                    diff_line(a),
-                    a.len(),
-                    diff_line(b),
-                    b.len()
-                );
-                follow.get_or_insert_with(|| {
-                    format!(
-                        "follow-up: read {path}:{}\n",
-                        (b.start + 1).min(new_lines.len().max(1) as u32)
-                    )
-                });
-                old_ranges.push(a.clone());
-                new_ranges.push(b.clone());
-                for (marker, span, lines) in [('-', a, &old_lines), ('+', b, &new_lines)] {
-                    for row in span.clone().take(remaining.min(3)) {
-                        if let Some(line) = lines.get(row as usize) {
-                            let _ = writeln!(out, "{marker}{} {}", row + 1, bounded(line));
-                            remaining -= 1;
-                        }
-                    }
+            follow.get_or_insert_with(|| {
+                let line = (hunks[0].1.start as usize + 1).min(new.lines().count().max(1));
+                format!("follow-up: read {path}:{line}\n")
+            });
+            let (old_ranges, new_ranges): (Vec<_>, Vec<_>) =
+                hunks.iter().take(MAX_HUNKS).cloned().unzip();
+            let mut names = Vec::new();
+            let mut context = BTreeSet::new();
+            for (name, range) in live_declarations(&edit.path, new)
+                .filter(|(_, range)| overlaps_change(range, &new_ranges))
+                .take(limit)
+            {
+                names.push(short_name(name).to_owned());
+                if range.len() <= WHOLE_USED_LINES as usize {
+                    context.extend(range);
+                } else {
+                    context.insert(range.start);
                 }
             }
-            if hunks.len() > 32 {
-                let _ = writeln!(out, "{} more hunks omitted.", hunks.len() - 32);
-            }
+            patch.append(&mut out, old, new, &hunks, context);
             if let Some(index) = &mut index {
+                let _ = writeln!(relationships, "Indexed relationships for {path}:");
                 let current = live
                     .as_ref()
                     .and_then(|bytes| matching_file(index.store, &root.join(&edit.path), bytes));
                 let base = before.as_ref().and_then(|bytes| {
                     matching_file(index.store, &root.join(&edit.before_path), bytes)
                 });
-                let (file_id, ranges, source) = match (current, base) {
-                    (Some(id), _) => (id, &new_ranges, "worktree"),
+                let binding = match (current, base) {
+                    (Some(id), _) => Some((id, &new_ranges, "worktree")),
                     (None, Some(id)) => {
                         index.refresh_recommended = true;
-                        (id, &old_ranges, "HEAD before edit")
+                        Some((id, &old_ranges, "HEAD before edit"))
                     }
                     (None, None) => {
                         index.refresh_recommended = true;
-                        out.push_str(
+                        relationships.push_str(
                             "Neither side matches an indexed file; bindings unavailable.\n",
                         );
-                        continue;
+                        None
                     }
                 };
-                let names =
-                    show_changed_callers(&mut out, root, index, file_id, ranges, source, limit);
-                if !names.is_empty() {
-                    for path in [&edit.before_path, &edit.path] {
-                        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                            modules.insert(test_name_key(stem));
-                        }
-                    }
-                    changed_names.extend(names);
+                if let Some((file_id, ranges, source)) = binding {
+                    names.extend(show_changed_callers(
+                        &mut relationships,
+                        root,
+                        index,
+                        file_id,
+                        ranges,
+                        source,
+                        witnesses,
+                    ));
                 }
-            } else {
-                out.push_str("No complete index; bindings unavailable.\n");
+            }
+            if !names.is_empty() {
+                for path in [&edit.before_path, &edit.path] {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        modules.insert(test_name_key(stem));
+                    }
+                }
+                changed_names.extend(names);
             }
         }
-        if !changed_names.is_empty() {
-            append_test_mentions(&mut out, root, file_globs, &changed_names, &modules, limit);
+        if patch.omitted > 0 {
+            let _ = writeln!(
+                out,
+                "{} changed lines omitted (--body-lines).",
+                patch.omitted
+            );
         }
+        if index.is_none() && follow.is_some() {
+            out.push_str("No complete index; bindings unavailable.\n");
+        }
+        out.push_str(&relationships);
+        if !changed_names.is_empty() && (max_bytes == 0 || out.len() < max_bytes) {
+            append_test_mentions(
+                &mut out,
+                root,
+                file_globs,
+                &changed_names,
+                &modules,
+                witnesses,
+            );
+        }
+        patch.fill_context(&mut out);
         lookup_reply(out, max_bytes, index.as_ref(), &[follow.as_deref()])
     }))
 }
 
+/// Changed lines get the budget first. Unchanged lines can fill the gaps
+/// after all files, verified callers and possible tests have been collected.
+struct Patch {
+    remaining: Option<usize>,
+    max_bytes: usize,
+    omitted: usize,
+    context: Vec<(usize, String)>,
+}
+
+impl Patch {
+    fn append(
+        &mut self,
+        out: &mut String,
+        before: &str,
+        after: &str,
+        hunks: &[(Range<u32>, Range<u32>)],
+        context: BTreeSet<u32>,
+    ) {
+        let old: Vec<_> = before.lines().collect();
+        let new: Vec<_> = after.lines().collect();
+        let mut positions = Vec::new();
+        for (a, b) in hunks.iter().take(MAX_HUNKS) {
+            positions.push(out.len());
+            let _ = writeln!(
+                out,
+                "HEAD -{},{}  worktree +{},{}",
+                diff_line(a),
+                a.len(),
+                diff_line(b),
+                b.len()
+            );
+            let Some(remaining) = &mut self.remaining else {
+                continue;
+            };
+            for (marker, span, lines) in [('-', a, &old), ('+', b, &new)] {
+                self.omitted += span.len().saturating_sub(*remaining);
+                for row in span.clone().take(*remaining) {
+                    if self.max_bytes != 0 && out.len() > self.max_bytes {
+                        return;
+                    }
+                    if let Some(line) = lines.get(row as usize) {
+                        let _ = writeln!(out, "{marker}{} {}", row + 1, printable(line));
+                        *remaining -= 1;
+                    }
+                }
+            }
+        }
+        if hunks.len() > MAX_HUNKS {
+            let _ = writeln!(out, "Hunks omitted: {}", hunks.len() - MAX_HUNKS);
+            return;
+        }
+        if self.remaining.unwrap_or_default() == 0 {
+            return;
+        }
+        positions.push(out.len());
+        for row in context {
+            let i = hunks.partition_point(|(_, added)| added.end <= row);
+            if hunks.get(i).is_none_or(|(_, added)| row < added.start)
+                && let Some(line) = new.get(row as usize)
+            {
+                self.context
+                    .push((positions[i], format!(" {} {}\n", row + 1, bounded(line))));
+            }
+        }
+    }
+
+    fn fill_context(self, out: &mut String) {
+        if self.context.len() <= self.remaining.unwrap_or_default()
+            && (self.max_bytes == 0
+                || out.len() + self.context.iter().map(|(_, s)| s.len()).sum::<usize>()
+                    <= self.max_bytes)
+        {
+            for (at, line) in self.context.into_iter().rev() {
+                out.insert_str(at, &line);
+            }
+        }
+    }
+}
+
 fn diff_line(range: &Range<u32>) -> u32 {
     range.start + u32::from(!range.is_empty())
+}
+
+fn source_range(first: u32, end: u32, end_column: u32) -> Range<u32> {
+    first.saturating_sub(1)..end - u32::from(end_column == 1 && end > first)
+}
+
+fn live_declarations<'a>(
+    path: &Path,
+    text: &'a str,
+) -> impl Iterator<Item = (&'a str, Range<u32>)> {
+    let mut spans = codestory_indexer::named_callable_spans(path, text).unwrap_or_default();
+    spans.sort_by_key(|(_, s)| (s.start_line, s.start_column));
+    spans
+        .into_iter()
+        .map(|(name, s)| (name, source_range(s.start_line, s.end_line, s.end_column)))
+}
+
+fn overlaps_change(declaration: &Range<u32>, changes: &[Range<u32>]) -> bool {
+    changes
+        .iter()
+        .any(|h| declaration.start < h.end && h.start < declaration.end)
 }
 
 fn matching_file(store: &Store, path: &Path, bytes: &[u8]) -> Option<i64> {
@@ -991,31 +1137,20 @@ fn show_changed_callers(
     file_id: i64,
     ranges: &[Range<u32>],
     source: &str,
-    limit: usize,
+    Witnesses { limit, show_source }: Witnesses,
 ) -> Vec<String> {
     let mut names = Vec::new();
     let Ok(definitions) = index.store.callable_definitions_for_file(file_id) else {
         out.push_str("Indexed declarations unavailable.\n");
         return names;
     };
-    let overlaps = |first: u32, last: u32, h: &Range<u32>| {
-        if h.is_empty() {
-            first <= h.start && h.start < last
-        } else {
-            first <= h.end && h.start < last
-        }
-    };
     let mut seen = HashSet::new();
     let mut matched = 0;
     let mut sites = 0;
     let mut unavailable = 0;
     for def in definitions {
-        let last = if def.end_col == 1 && def.end_line > def.start_line {
-            def.end_line - 1
-        } else {
-            def.end_line
-        };
-        if !ranges.iter().any(|h| overlaps(def.start_line, last, h)) || !seen.insert(def.node_id) {
+        let span = source_range(def.start_line, def.end_line, def.end_col);
+        if !overlaps_change(&span, ranges) || !seen.insert(def.node_id) {
             continue;
         }
         matched += 1;
@@ -1028,7 +1163,7 @@ fn show_changed_callers(
             "Affected {}:{}-{} ({source}; pinned index)",
             bounded(&def.name),
             def.start_line,
-            last
+            span.end
         );
         if let Some(&name) = name_segments(&def.name).last() {
             names.push(name.to_string());
@@ -1070,19 +1205,16 @@ fn show_changed_callers(
                 out.push_str("Additional pinned callers omitted (--limit).\n");
                 break;
             }
-            let snippet = caller
-                .home
-                .text
-                .lines()
-                .nth(line as usize - 1)
-                .map(bounded)
-                .unwrap_or_default();
-            let _ = writeln!(
+            let _ = write!(
                 out,
-                "  caller {}:{line} {} | {snippet}",
+                "  caller {}:{line} {}",
                 printable(caller.path()),
                 bounded(&caller.definition().qualified)
             );
+            if show_source && let Some(text) = caller.home.text.lines().nth(line as usize - 1) {
+                let _ = write!(out, " | {}", bounded(text));
+            }
+            out.push('\n');
             sites += 1;
         }
     }
@@ -1112,7 +1244,7 @@ fn append_test_mentions(
     globs: &[String],
     names: &BTreeSet<String>,
     modules: &BTreeSet<String>,
-    limit: usize,
+    Witnesses { limit, show_source }: Witnesses,
 ) -> HashMap<String, u32> {
     let mut direct = HashMap::new();
     let Ok(files) = live_walk(root, globs) else {
@@ -1167,25 +1299,44 @@ fn append_test_mentions(
         if members.is_empty() {
             continue;
         }
-        for (i, line) in text.lines().enumerate() {
-            if members.iter().any(|name| word_offset(line, name).is_some()) {
-                if direct.is_empty() {
-                    out.push_str("Test source mentioning a name (text matches, unexecuted):\n");
-                }
-                let relative = project_path(root, &path);
-                let _ = writeln!(
-                    out,
-                    "  {}:{} {}",
-                    printable(&relative),
-                    i + 1,
-                    bounded(line.trim())
-                );
-                direct.insert(relative, (i + 1) as u32);
-                if direct.len() == limit {
-                    return direct;
-                }
-                break;
-            }
+        let hits: BTreeMap<_, _> = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| members.iter().any(|name| word_offset(line, name).is_some()))
+            .map(|(i, line)| (i as u32, line.trim()))
+            .collect();
+        let Some((&first, &snippet)) = hits.first_key_value() else {
+            continue;
+        };
+        // Prefer the test using the name to an import at the top of its file.
+        let (row, snippet, owner) = live_declarations(&path, text)
+            .filter_map(|(name, range)| {
+                let (&row, &line) = hits.range(range).next()?;
+                Some((row, line, name))
+            })
+            .min_by_key(|(row, _, name)| {
+                let key = test_name_key(name);
+                (
+                    !symbols.iter().any(|s| word_offset(&key, s).is_some()),
+                    *row,
+                )
+            })
+            .unwrap_or((first, snippet, ""));
+        if direct.is_empty() {
+            out.push_str("Test source mentioning a name (text matches, unexecuted):\n");
+        }
+        let relative = project_path(root, &path);
+        let _ = write!(out, "  {}:{}", printable(&relative), row + 1);
+        if !owner.is_empty() {
+            let _ = write!(out, " {}", bounded(owner));
+        }
+        if show_source {
+            let _ = write!(out, " | {}", bounded(snippet));
+        }
+        out.push('\n');
+        direct.insert(relative, row + 1);
+        if direct.len() == limit {
+            return direct;
         }
     }
     if direct.is_empty() {

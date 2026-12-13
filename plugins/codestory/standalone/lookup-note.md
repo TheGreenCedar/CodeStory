@@ -1,10 +1,7 @@
 ## CodeStory
 
-Look up only missing context in the checkout. Use the returned lines directly.
+Use only for missing repository context.
 
-- `@COMMAND@ find --question '…'` locates behavior. Keep names like Queue.run intact.
-- `@COMMAND@ read SELECTOR...` accepts path, path::Symbol, path:LINE or path:A-B
-- `@COMMAND@ refs NAME...` shows definitions and uses
-- `@COMMAND@ refs --changed` shows edits and callers
-- `@COMMAND@ find TERM...` finds text
-- `@COMMAND@ find --snapshot` lists indexed starting points
+For reviews of tracked edits, start with `@COMMAND@ refs --changed`. It compares HEAD with disk and can point to callers and tests. Check anything omitted.
+
+Find behavior with `@COMMAND@ find --question '…'`, trace uses with `@COMMAND@ refs NAME`, or read several locations with `@COMMAND@ read path:LINE path::Symbol`.

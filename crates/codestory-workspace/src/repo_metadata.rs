@@ -478,12 +478,21 @@ pub fn read_repository_changes(
     RepositoryReader::open(project_root)?.changes(scope)
 }
 
+/// Which comparison reported a path in the same Git status read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrackedEditStatus {
+    Staged,
+    Unstaged,
+    Both,
+    Conflicted,
+}
+
 /// Tracked paths touched in the index or worktree, with their pre-edit contents
 /// from one HEAD tree. An unreadable blob is distinct from a newly added file.
 pub struct TrackedEdit {
     pub path: PathBuf,
     pub before_path: PathBuf,
-    pub conflicted: bool,
+    pub status: TrackedEditStatus,
     pub before: Result<Option<Vec<u8>>>,
 }
 
@@ -504,21 +513,39 @@ pub fn read_tracked_edits(
     let repo = &reader.repository;
     let tree_id = repo.head_tree_id_or_empty()?.detach();
     let mut paths = BTreeMap::new();
-    for change in reader.changes(RepositoryChangeScope::Head)? {
+    // A path can have staged work even when the worktree matches HEAD.
+    // Keep both sides before the ordinary changed-path list deduplicates them.
+    let items = reader.status_items(true, false)?;
+    reader.ensure_metadata_boundary_unchanged()?;
+    for item in items {
+        use TrackedEditStatus::{Both, Conflicted, Staged, Unstaged};
+        let side = match &item {
+            gix::status::Item::TreeIndex(_) => Staged,
+            gix::status::Item::IndexWorktree(_) => Unstaged,
+        };
+        let Some(change) = change_from_status_item(item, RepositoryChangeScope::Head) else {
+            continue;
+        };
         let path = bytes_to_path(&change.path)?;
         if !in_scope(&path) {
             continue;
         }
-        let (previous, conflicted) = paths.entry(path).or_insert((None, false));
-        if let Some(from) = change.previous_path {
+        let (previous, status) = paths.entry(path).or_insert((None, side));
+        if let Some(from) = change.previous_path
+            && (side == Staged || previous.is_none())
+        {
             *previous = Some(bytes_to_path(&from)?);
         }
-        *conflicted |= change.kind == RepositoryChangeKind::Unmerged;
+        if change.kind == RepositoryChangeKind::Unmerged {
+            *status = Conflicted;
+        } else if *status != side && *status != Conflicted {
+            *status = Both;
+        }
     }
     let tree = repo.find_tree(tree_id)?;
     let omitted = paths.len().saturating_sub(file_limit);
     let mut files = Vec::new();
-    for (path, (previous, conflicted)) in paths.into_iter().take(file_limit) {
+    for (path, (previous, status)) in paths.into_iter().take(file_limit) {
         let before_path = previous.unwrap_or_else(|| path.clone());
         let before = (|| {
             if !in_scope(&before_path) {
@@ -539,7 +566,7 @@ pub fn read_tracked_edits(
         files.push(TrackedEdit {
             path,
             before_path,
-            conflicted,
+            status,
             before,
         });
     }

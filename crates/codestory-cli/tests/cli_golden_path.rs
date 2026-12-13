@@ -1483,13 +1483,130 @@ fn investigation_keeps_distinct_same_line_functions() {
     );
 }
 
+fn commit_review_fixture(root: &Path) {
+    run_git(root, &["init", "-q", "--template="]);
+    run_git(root, &["config", "core.hooksPath", ".disabled-hooks"]);
+    run_git(root, &["add", "--", "."]);
+    run_git(
+        root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    );
+}
+
+#[test]
+fn investigation_shows_the_whole_edit_and_live_test_leads_before_indexing() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let path = root.join("ledger.py");
+    let before = "def balance(items):\n    total = 0\n    for item in items:\n        total += item\n    return total\n\ndef unrelated(): pass\n";
+    fs::write(&path, before).unwrap();
+    commit_review_fixture(root);
+    fs::write(
+        &path,
+        "def balance(items):\n    if not items:\n        return 0\n    values = list(items)\n    return sum(values)\n\ndef unrelated(): pass\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("test_ledger.py"),
+        "from ledger import balance\n\ndef test_debits():\n    assert balance([-1]) == -1\n",
+    )
+    .unwrap();
+    let lookup = |args: &[&str]| run_lookup(root, cache.path(), args);
+    let review = lookup(&["refs", "--changed"]);
+    for line in [
+        "unstaged",
+        "-5     return total",
+        "+5     return sum(values)",
+        "def balance(items):",
+        "test_ledger.py:4",
+        "test_debits",
+        "unexecuted",
+    ] {
+        assert!(review.contains(line), "{line}\n{review}");
+    }
+    assert!(
+        !review.contains("unrelated") && !review.contains("  caller "),
+        "{review}"
+    );
+    let short = lookup(&["refs", "--changed", "--body-lines", "2"]);
+    assert!(
+        short.contains("omitted") && !short.contains("return sum"),
+        "{short}"
+    );
+    let scoped = lookup(&["refs", "--changed", "--file-glob", "ledger.py"]);
+    assert!(!scoped.contains("test_ledger.py"), "{scoped}");
+    for flags in [&["--no-bodies"][..], &["--body-lines", "0"]] {
+        let terse = lookup(&[&["refs", "--changed"][..], flags].concat());
+        assert!(
+            terse.contains("test_debits")
+                && !terse.contains("return sum")
+                && !terse.contains("assert balance"),
+            "{terse}"
+        );
+    }
+    // A staged patch can be cancelled on disk without being removed from the index.
+    run_git(root, &["add", "--", "ledger.py"]);
+    let staged = lookup(&["refs", "--changed"]);
+    assert!(
+        staged.contains("staged") && !staged.contains("unstaged"),
+        "{staged}"
+    );
+    fs::write(&path, before).unwrap();
+    let both = lookup(&["refs", "--changed"]);
+    assert!(
+        both.contains("staged and unstaged") && both.contains("No text difference"),
+        "{both}"
+    );
+
+    let wide = format!(
+        "{}\n    return '{}changed'\n",
+        before.lines().next().unwrap(),
+        "x".repeat(244)
+    );
+    fs::write(&path, wide).unwrap();
+    let large = lookup(&["refs", "--changed"]);
+    assert!(large.contains("changed'"), "{large}");
+}
+
+#[test]
+fn investigation_never_prints_an_omitted_edit_as_unchanged_context() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let path = root.join("batch.py");
+    let body = |tag: &str| {
+        let mut file = String::from("def run():\n");
+        for i in 1..=33 {
+            file.push_str(&format!("    {tag}({i})\n    check({i})\n"));
+        }
+        file
+    };
+    fs::write(&path, body("old")).unwrap();
+    commit_review_fixture(root);
+    fs::write(&path, body("new")).unwrap();
+    let review = run_lookup(root, cache.path(), &["refs", "--changed"]);
+    assert!(
+        review.contains("omitted") && !review.contains("new(33)"),
+        "{review}"
+    );
+}
+
 #[test]
 fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();
     let root = project.path();
-    run_git(root, &["init", "-q"]);
-    run_git(root, &["config", "core.hooksPath", ".disabled-hooks"]);
     fs::write(
         root.join("go.mod"),
         "module example.test/adjust\n\ngo 1.20\n",
@@ -1506,31 +1623,7 @@ fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
     )
     .unwrap();
     fs::write(root.join("delay_test.go"), "package adjust\nimport \"testing\"\nfunc TestDelay(t *testing.T) { if Delay() < 1 { t.Fatal(\"delay\") } }\n").unwrap();
-    run_git(
-        root,
-        &[
-            "add",
-            "--",
-            "go.mod",
-            "delay.go",
-            "caller.go",
-            "delay_test.go",
-        ],
-    );
-    run_git(
-        root,
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgSign=false",
-            "commit",
-            "-qm",
-            "initial",
-        ],
-    );
+    commit_review_fixture(root);
     let lookup = |args: &[&str]| run_lookup(root, cache.path(), args);
     let question = [
         "find",
@@ -1614,6 +1707,11 @@ fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
         "{live}"
     );
     let changed = lookup(&["refs", "--changed"]);
+    let names = lookup(&["refs", "--changed", "--no-bodies"]);
+    assert!(
+        names.contains("caller caller.go:3 Schedule") && !names.contains("return Delay()"),
+        "{names}"
+    );
     // Repeated calls inside one function must not crowd out other callers.
     // Use source order even when index identities differ across checkouts.
     let sites = |text: &str| {

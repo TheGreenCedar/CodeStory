@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `cs refs --changed` shows staged and unstaged paths and the combined change from HEAD to disk. It flags omitted lines and can show the surrounding function and a test that mentions it before you index the project.
 - `cs find --question` can show the current implementation, a helper and matching tests together, even before indexing or right after an edit. A short name such as `balance_due` can find `invoice_balance_due` ahead of tests. For a single identified function, the call list focuses on what calls it and what it calls.
 - In Python, ask about `orders.submit` or `orders.Queue.run` to distinguish functions and methods with the same name. After a move, CodeStory can follow a helper into the module that supplies it, even under an import alias. It labels possible matches separately from verified calls. Lookups favor the implementation over recognized `@overload` signatures. You can still read each signature by line.
 - `cs find --question` can show a complete first match past 40 lines while keeping short alternatives. It preserves leading words such as `export default` and favors a complete branch when the whole function won’t fit.
@@ -9,7 +10,7 @@
 - `cs refs` and `cs find --question` show different callers and callees before repeated calls between the same two functions. `cs refs --changed` shows one example per caller, leaving room for other tests. When several calls share a line, `cs read` lists their definitions in order of use where the index records their positions.
 - Repository snapshots skip type declarations when choosing starting points. Python indexing recognizes decorator references and keeps calls from type stubs and recognized `TYPE_CHECKING` blocks out of runtime evidence. Rust methods stay attached to the local type when another module defines an associated type of the same name.
 - Fixed a crash in development builds when indexing chained calls such as `build().first().second()` in Swift and PHP.
-- Rerun `codestory-cli setup` for your host to get examples that call its installed launcher even when `cs` is missing from your shell path.
+- Rerun `codestory-cli setup` for your host to get shorter instructions for code reviews and examples that call the installed launcher even when `cs` is missing from your shell path.
 
 ## 0.18.0
 
