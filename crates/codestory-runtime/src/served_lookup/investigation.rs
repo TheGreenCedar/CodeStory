@@ -369,9 +369,10 @@ pub fn find_implementations(
         } else {
             max_bytes.saturating_sub(out.len())
         };
-        // Match the line policy above. Only a uniquely named first hit can
-        // spend more than half the source budget on one complete body.
-        let protect_first = whole_first.is_some_and(|i| exact == Some(i) || demand[0] <= space / 2);
+        // Base the cutoff on the requested budget. The actual allocation
+        // below still pays for every heading, even long unrelated paths.
+        let protect_first = whole_first
+            .is_some_and(|i| exact == Some(i) || max_bytes == 0 || demand[0] <= max_bytes / 2);
         let limits = excerpt_limits(space, demand, excerpts.len(), protect_first);
         let start = out.len();
         let mut shown = 0;

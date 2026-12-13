@@ -573,6 +573,43 @@ fn investigation_keeps_a_first_match_that_fits_by_name_or_description() {
 }
 
 #[test]
+fn long_secondary_paths_do_not_split_a_first_body_that_fits_half_the_reply() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let body = "    amount += 1\n".repeat(50);
+    fs::write(
+        root.join("billing.py"),
+        format!("def totaldue(amount):\n    \"\"\"Adjust an amount for outstanding credits.\"\"\"\n{body}    return amount - 7\n"),
+    ).unwrap();
+    let other = root.join("vendor/old/external/accounting/product/balances/statement/corrections");
+    fs::create_dir_all(&other).unwrap();
+    let reports: String = (0..6)
+        .map(|i| format!("def sales{i}(amount):\n{body}    return amount\n\n"))
+        .collect();
+    fs::write(other.join("reports.py"), reports).unwrap();
+    index_lookup_fixture(root, cache.path());
+    let reply = run_lookup(
+        root,
+        cache.path(),
+        &[
+            "find",
+            "--question",
+            "Adjust the amount for outstanding credits",
+            "--limit",
+            "6",
+            "--max-bytes",
+            "2500",
+        ],
+    );
+    assert!(reply.len() <= 2500);
+    assert!(
+        reply.contains("return amount - 7") && reply.contains("6. vendor/"),
+        "{reply}"
+    );
+}
+
+#[test]
 fn investigation_follows_a_moved_implementation_before_refresh() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();
