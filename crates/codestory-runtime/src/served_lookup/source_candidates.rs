@@ -4,7 +4,6 @@ use super::*;
 
 const ENTRY_LIMIT: usize = 4_096;
 const FILE_LIMIT: usize = 384;
-const FILE_BYTES: usize = 192 * 1024;
 const SCAN_BYTES: usize = 12 * 1024 * 1024;
 type TermMask = u128;
 const TERM_LIMIT: usize = TermMask::BITS as usize;
@@ -119,9 +118,13 @@ pub(super) fn live_candidates(
             drifted += 1;
             continue;
         }
-        let Some(text) = load_live(&canonical_root, &file.path, FILE_BYTES, &mut storage)
-            .filter(|text| *text == file.text)
-        else {
+        let Some(text) = load_live(
+            &canonical_root,
+            &file.path,
+            SOURCE_SCAN_FILE_BYTES,
+            &mut storage,
+        )
+        .filter(|text| *text == file.text) else {
             drifted += 1;
             continue;
         };
@@ -192,7 +195,7 @@ fn scan_sources(
         }
         examined += 1;
         if let Some((relative, text)) =
-            super::explicit_source::read_path(root, scope.as_ref(), path, FILE_BYTES)
+            super::explicit_source::read_path(root, scope.as_ref(), path, SOURCE_SCAN_FILE_BYTES)
         {
             bytes += text.len();
             files.push(CandidateFile::new(root.join(relative), text));
@@ -246,7 +249,7 @@ fn scan_sources(
         let loaded = load_live(
             canonical_root,
             &path,
-            (SCAN_BYTES - bytes).min(FILE_BYTES),
+            (SCAN_BYTES - bytes).min(SOURCE_SCAN_FILE_BYTES),
             &mut storage,
         );
         let Some(text) = loaded else {

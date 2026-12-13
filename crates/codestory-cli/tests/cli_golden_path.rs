@@ -417,27 +417,31 @@ fn investigation_gives_an_exact_declaration_room_before_related_results() {
         cache.path(),
         &["index", "--core-only", "--format", "json"],
     );
-    let reply = run_lookup(
-        root,
-        cache.path(),
-        &[
-            "find",
-            "--question",
-            "reserveTicket ticket reservation",
-            "--limit",
-            "6",
-        ],
-    );
-    assert!(
-        reply.contains("1. reserve.py:1-37 reserveTicket") && reply.contains("6. reserve.py:"),
-        "{reply}"
-    );
-    assert!(
-        reply.contains("2:     if ticket.available:")
-            && reply.contains("37:         return 'reserveTicket failed'"),
-        "{reply}"
-    );
-    assert!(reply.len() <= 7500);
+    for budget in [7500, 2400] {
+        let reply = run_lookup(
+            root,
+            cache.path(),
+            &[
+                "find",
+                "--question",
+                "reserveTicket ticket reservation",
+                "--limit",
+                "6",
+                "--max-bytes",
+                &budget.to_string(),
+            ],
+        );
+        assert!(
+            reply.contains("1. reserve.py:1-37 reserveTicket") && reply.contains("6. reserve.py:"),
+            "{reply}"
+        );
+        assert!(
+            reply.contains("2:     if ticket.available:")
+                && reply.contains("37:         return 'reserveTicket failed'"),
+            "{reply}"
+        );
+        assert!(reply.len() <= budget);
+    }
 }
 
 #[test]
@@ -874,6 +878,72 @@ fn investigation_reads_the_requested_owner_when_the_method_name_is_common() {
     )
     .unwrap();
     assert!(!ask().contains("(qualified declaration)"));
+}
+
+#[test]
+fn implementation_lookup_finds_the_body_after_python_overloads() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("reader.py"),
+        r#"import typing as t
+class Reader:
+    @t.overload
+    @classmethod
+    def load_item(cls, item: int) -> str: ...
+    @t.overload
+    @classmethod
+    def load_item(cls, item: str) -> str: ...
+    @t.overload
+    @classmethod
+    def load_item(cls, item: bytes) -> str: ...
+    @classmethod
+    def load_item(cls, item):
+        return clean(item)
+def clean(item):
+    return str(item).strip()
+"#,
+    )
+    .unwrap();
+    let check = || {
+        for name in ["Reader.load_item", "load_item"] {
+            let reply = run_lookup(
+                root,
+                cache.path(),
+                &["find", "--question", name, "--limit", "1"],
+            );
+            assert!(reply.contains("return clean(item)"), "{name}: {reply}");
+        }
+    };
+    check();
+    let read = || run_lookup(root, cache.path(), &["read", "reader.py::Reader.load_item"]);
+    let cold = read();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    check();
+    let signature = run_lookup(root, cache.path(), &["read", "reader.py:5"]);
+    assert!(signature.contains("item: int"), "{signature}");
+    let refs = run_lookup(root, cache.path(), &["refs", "load_item", "--limit", "1"]);
+    let indexed = read();
+    for reply in [&cold, &indexed, &refs] {
+        let body = reply.find("return clean(item)");
+        assert!(
+            body.is_some_and(|at| at < reply.find("item: int").unwrap_or(usize::MAX)),
+            "cold {cold}\nindexed {indexed}\nrefs {refs}"
+        );
+    }
+    assert!(refs.contains("1 definition(s), 3 declaration(s)"), "{refs}");
+    for args in [
+        &["refs", "reader.py::Reader.load_item"][..],
+        &["refs", "Reader.load_item", "clean"],
+    ] {
+        let calls = run_lookup(root, cache.path(), args);
+        assert!(calls.contains("Reader.load_item -> clean"), "{calls}");
+    }
 }
 
 #[test]

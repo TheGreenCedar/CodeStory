@@ -15,6 +15,9 @@ the note. The plugin below adds MCP and broader repository navigation.
 
 ### Start a question with source
 
+When you know a Python name, include its module and class, as in
+`orders.Queue.run`. That helps distinguish methods with the same name.
+
 On macOS or Linux with the default Codex home, you can send one lookup
 straight to Codex CLI. Replace the question with yours. This shares the
 returned source with your configured model for this request.

@@ -9,7 +9,6 @@ use std::path::Component;
 const MAX_LOCATIONS: usize = 2;
 const MAX_HUNKS: usize = 4;
 const MAX_SOURCE_LINES: u32 = 64;
-const FILE_BYTES: usize = 192 * 1024;
 const NAME_BYTES: usize = 24 * 1024 * 1024;
 const NAME_ENTRIES: usize = 20_000;
 const NAME_FILES: usize = 4_096;
@@ -534,7 +533,8 @@ fn qualified_locations(
             for prefix in ["", "src/"] {
                 for suffix in [".py", "/__init__.py"] {
                     let path = format!("{prefix}{module}{suffix}");
-                    let Some((path, text)) = read_path(root, scope, &path, FILE_BYTES) else {
+                    let Some((path, text)) = read_path(root, scope, &path, SOURCE_SCAN_FILE_BYTES)
+                    else {
                         continue;
                     };
                     if parsed == NAME_PARSE_FILES {
@@ -647,7 +647,7 @@ fn find_named_files(
         let text = source_candidates::load_live(
             &canonical_root,
             entry.path(),
-            (NAME_BYTES - bytes).min(FILE_BYTES),
+            (NAME_BYTES - bytes).min(SOURCE_SCAN_FILE_BYTES),
             &mut buffer,
         );
         let Some(text) = text else {
@@ -694,7 +694,7 @@ fn diff_locations(
             {
                 return None;
             }
-            let (relative, text) = read_path(root, scope, path, FILE_BYTES)?;
+            let (relative, text) = read_path(root, scope, path, SOURCE_SCAN_FILE_BYTES)?;
             file = Some((relative, text));
         } else if let Some(hunk) = header.strip_prefix("@@ -") {
             if locations.len() == MAX_HUNKS {

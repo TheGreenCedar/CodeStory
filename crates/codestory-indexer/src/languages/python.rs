@@ -107,7 +107,96 @@ fn python_language() -> tree_sitter::Language {
     tree_sitter_python::LANGUAGE.into()
 }
 
-pub(crate) const CALLABLE_DECLARATION_REVISION: &str = "python-callable-declaration-v2";
+pub(crate) const CALLABLE_DECLARATION_REVISION: &str = "python-callable-declaration-v3";
+
+/// An overload signature describes the following implementation. Keep its
+/// source available as a declaration, without counting it as another body.
+/// Python puts each decorated function on a separate definition line.
+pub(crate) fn overload_lines(language: &str, tree: &Tree, source: &str) -> HashSet<u32> {
+    let mut lines = HashSet::new();
+    if language != "python" || !source.contains("overload") {
+        return lines;
+    }
+    let root = tree.root_node();
+    let imports = collect_python_imported_module_bindings(root, source);
+    let mut aliases = typing_names(&imports, "overload");
+    // A library may register its signatures with a different decorator at
+    // runtime. Only use the type-checking branch for identifying signatures.
+    let guards = typing_names(&imports, "TYPE_CHECKING");
+    let mut cursor = root.walk();
+    for node in root.named_children(&mut cursor) {
+        if node.kind() == "if_statement"
+            && let Some(test) = node.child_by_field_name("condition")
+            && test
+                .utf8_text(source.as_bytes())
+                .is_ok_and(|name| guards.contains(name))
+            && let Some(block) = node.child_by_field_name("consequence")
+        {
+            let conditional = collect_python_imported_module_bindings(block, source);
+            aliases.extend(typing_names(&conditional, "overload"));
+        }
+    }
+    if aliases.is_empty() {
+        return lines;
+    }
+    walk_tree_nodes(root, &mut |node| {
+        if node.kind() != "decorated_definition" || node.has_error() {
+            return;
+        }
+        let Some(def) = node.child_by_field_name("definition") else {
+            return;
+        };
+        let Some(body) = def.child_by_field_name("body") else {
+            return;
+        };
+        // Import names can be rebound locally. Never hide executable code
+        // on the strength of the decorator alone.
+        if def.kind() != "function_definition" || !is_signature_body(body) {
+            return;
+        }
+        let mut cursor = node.walk();
+        if node.named_children(&mut cursor).any(|child| {
+            child.kind() == "decorator"
+                && child
+                    .named_child(0)
+                    .and_then(|name| name.utf8_text(source.as_bytes()).ok())
+                    .is_some_and(|name| aliases.contains(name))
+        }) {
+            lines.insert(def.start_position().row as u32 + 1);
+        }
+    });
+    lines
+}
+
+fn typing_names(imports: &HashMap<String, String>, symbol: &str) -> HashSet<String> {
+    imports
+        .iter()
+        .filter_map(|(name, path)| {
+            let (module, member) = path.split_once('.').unwrap_or((path, ""));
+            if !matches!(module, "typing" | "typing_extensions") {
+                return None;
+            }
+            match member {
+                "" => Some(format!("{name}.{symbol}")),
+                _ if member == symbol => Some(name.clone()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn is_signature_body(body: TsNode<'_>) -> bool {
+    let mut cursor = body.walk();
+    body.named_children(&mut cursor).all(|statement| {
+        matches!(statement.kind(), "comment" | "pass_statement")
+            || python_statement_is_string_expression(statement)
+            || (statement.kind() == "expression_statement"
+                && statement.named_child_count() == 1
+                && statement
+                    .named_child(0)
+                    .is_some_and(|expr| expr.kind() == "ellipsis"))
+    })
+}
 
 pub(crate) fn callable_declaration_node(node: TsNode<'_>) -> TsNode<'_> {
     node.parent()

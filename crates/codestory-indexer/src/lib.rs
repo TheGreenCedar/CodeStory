@@ -16350,6 +16350,7 @@ fn index_file_with_resolution_inputs(
         collect_declaration_span_overrides(language_config.language_name, &tree, source);
     let native_callable_names =
         native_declarators::callable_names(language_config.language_name, &tree, source);
+    let overloads = languages::python::overload_lines(language_config.language_name, &tree, source);
 
     let mut variables = Variables::new();
     if let Some(info) = &compilation_info {
@@ -16598,6 +16599,12 @@ fn index_file_with_resolution_inputs(
                 start_col_1 = override_span.start_col;
                 end_line_1 = override_span.end_line;
                 end_col_1 = override_span.end_col;
+            }
+            if canonical_role == CanonicalNodeRole::Definition
+                && matches!(kind, NodeKind::FUNCTION | NodeKind::METHOD)
+                && overloads.contains(&start_line)
+            {
+                canonical_role = CanonicalNodeRole::Declaration;
             }
             let canonical_seed = if matches!(
                 canonical_role,

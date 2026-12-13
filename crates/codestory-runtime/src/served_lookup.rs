@@ -58,6 +58,8 @@ pub const DEFAULT_MAX_BYTES: usize = 7_500;
 pub const DEFAULT_READ_MAX_BYTES: usize = 16_000;
 
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Per-file limit for live source discovery and syntax lookups.
+const SOURCE_SCAN_FILE_BYTES: usize = 192 * 1024;
 const BINARY_PROBE_BYTES: usize = 1024;
 const MAX_CODE_CHARS: usize = 200;
 const READ_LINE_CAP: usize = 300;
@@ -451,6 +453,26 @@ fn relationship_file_target(
     relationship_definition(out, index, &file, target, Some((bodies, &text)))
 }
 
+/// A Python implementation and its typing signatures name one callable.
+/// Keep ambiguity across files, owners and competing implementations.
+fn relationship_symbols<'a>(
+    path: &str,
+    defs: &'a [Definition],
+    wanted: &[&str],
+) -> Vec<&'a Definition> {
+    let mut found = defs
+        .iter()
+        .filter(|def| !wanted.is_empty() && def.answers_to(wanted) && !is_local_variable(def, defs))
+        .collect::<Vec<_>>();
+    if path.ends_with(".py")
+        && let Some(body) = found.iter().find(|def| !def.declaration_only)
+        && found.iter().all(|def| def.qualified == body.qualified)
+    {
+        found.retain(|def| !def.declaration_only);
+    }
+    found
+}
+
 /// Only a unique declaration can seed a relationship. Questions have already
 /// displayed the requested live source, so only refs needs the fallback.
 fn relationship_definition(
@@ -476,14 +498,7 @@ fn relationship_definition(
                 scopes
             }
             Target::Symbol(symbol) => {
-                let wanted = name_segments(symbol);
-                defs.iter()
-                    .filter(|def| {
-                        !wanted.is_empty()
-                            && def.answers_to(&wanted)
-                            && !is_local_variable(def, defs)
-                    })
-                    .collect()
+                relationship_symbols(&file.path, defs, &name_segments(symbol))
             }
             _ => Vec::new(),
         });
@@ -535,7 +550,8 @@ impl RelationshipBodies {
                 (first, last, line)
             }
             Target::Symbol(symbol) => {
-                let Some((first, last)) = approximate_declaration(&lines, &name_segments(symbol))
+                let Some((first, last)) =
+                    approximate_declaration(path, text, &lines, &name_segments(symbol))
                 else {
                     return;
                 };
@@ -599,8 +615,8 @@ fn relationship_name_target(
         let defs = index.as_deref_mut().and_then(|index| index.serve(file).1);
         if let Some(defs) = defs {
             candidates.extend(
-                defs.iter()
-                    .filter(|def| def.answers_to(wanted) && !is_local_variable(def, &defs))
+                relationship_symbols(&file.path, &defs, wanted)
+                    .into_iter()
                     .map(|def| {
                         (
                             def.id,
@@ -1258,10 +1274,11 @@ fn live_text(file: &LiveFile) -> Option<String> {
 // Index facts for verified files
 // ---------------------------------------------------------------------------
 
-/// A definition the index records in one file.
+/// A definition or declaration the index records in one file.
 struct Definition {
     id: NodeId,
     kind: NodeKind,
+    declaration_only: bool,
     name: String,
     qualified: String,
     start: u32,
@@ -1504,25 +1521,24 @@ fn definitions_in(
     file_id: i64,
     language: &str,
 ) -> Result<Vec<Definition>, StorageError> {
-    let mut ids = store
-        .get_occurrences_for_file(NodeId(file_id))?
-        .into_iter()
-        .filter(|occurrence| {
-            matches!(
-                occurrence.kind,
-                OccurrenceKind::DEFINITION
-                    | OccurrenceKind::DECLARATION
-                    | OccurrenceKind::MACRO_DEFINITION
-            )
-        })
-        .map(|occurrence| NodeId(occurrence.element_id))
-        .collect::<Vec<_>>();
-    ids.sort_unstable();
-    ids.dedup();
+    let mut roles = BTreeMap::new();
+    for occurrence in store.get_occurrences_for_file(NodeId(file_id))? {
+        let declaration = match occurrence.kind {
+            OccurrenceKind::DEFINITION | OccurrenceKind::MACRO_DEFINITION => false,
+            OccurrenceKind::DECLARATION => true,
+            _ => continue,
+        };
+        roles
+            .entry(NodeId(occurrence.element_id))
+            .and_modify(|only| *only &= declaration)
+            .or_insert(declaration);
+    }
+    let ids = roles.keys().copied().collect::<Vec<_>>();
     let mut definitions = store
         .get_nodes_by_ids(&ids)?
         .into_values()
         .filter_map(|node| {
+            let declaration_only = *roles.get(&node.id)?;
             let (start, end) = (node.start_line?, node.end_line?);
             let named = !matches!(
                 node.kind,
@@ -1547,6 +1563,7 @@ fn definitions_in(
             (named && declaration && here && start >= 1 && end >= start).then(|| Definition {
                 id: node.id,
                 kind: node.kind,
+                declaration_only,
                 qualified: node
                     .qualified_name
                     .unwrap_or_else(|| node.serialized_name.clone()),
@@ -2212,14 +2229,12 @@ fn list_used(out: &mut String, bodies: &mut Bodies, owner: &str, used: &[Located
 // ---------------------------------------------------------------------------
 
 /// A definition named like the query, found in a verified hit file.
-struct Candidate {
+struct Candidate<'a> {
     /// Position of its file among the hit files.
     file: usize,
     /// The hit line that carries its name.
     line: u32,
-    id: NodeId,
-    kind: NodeKind,
-    qualified: String,
+    definition: &'a Definition,
     /// Whether it is one of the definitions the query asks about.
     wanted: bool,
 }
@@ -2247,36 +2262,48 @@ fn refs_with_index(
         listed_files += 1;
     }
     let searched = files.len().min(listed_files + DEFINITION_SEARCH_FILES);
+    let served = files[..searched]
+        .iter()
+        .map(|file| index.serve(file).1)
+        .collect::<Vec<_>>();
     let mut candidates = Vec::new();
-    for (position, file) in files[..searched].iter().enumerate() {
-        let Some(definitions) = index.serve(file).1 else {
+    for (position, definitions) in served.iter().enumerate() {
+        let Some(definitions) = definitions else {
             continue;
         };
         for definition in definitions.iter() {
             if name_segments(&definition.name).last() != Some(&last)
-                || is_local_variable(definition, &definitions)
+                || is_local_variable(definition, definitions)
             {
                 continue;
             }
             candidates.push(Candidate {
                 file: position,
-                line: file
+                line: files[position]
                     .hit_lines
                     .iter()
                     .copied()
                     .find(|line| (definition.start..=definition.end).contains(line))
                     .unwrap_or(definition.start),
-                id: definition.id,
-                kind: definition.kind,
-                qualified: definition.qualified.clone(),
+                definition,
                 wanted: definition.answers_to(wanted),
             });
         }
     }
+    candidates.sort_by_key(|candidate| candidate.definition.declaration_only);
     let reported = candidates
         .iter()
         .filter(|candidate| candidate.wanted)
         .count();
+    let declarations = candidates
+        .iter()
+        .filter(|candidate| candidate.wanted && candidate.definition.declaration_only)
+        .count();
+    let implementations = reported - declarations;
+    let expand = |def: &Definition| {
+        reported <= DEFINITION_BODIES
+            || (!def.declaration_only && implementations <= DEFINITION_BODIES)
+    };
     // A qualifier narrows the reply only when the index knows that definition.
     let narrowing = reported > 0 && reported < candidates.len();
 
@@ -2299,7 +2326,7 @@ fn refs_with_index(
     let mut index_only = BTreeMap::<i64, BTreeSet<u32>>::new();
     let mut verified_hit_files = HashMap::<i64, Option<usize>>::new();
     for (slot, candidate) in candidates.iter().enumerate() {
-        for ((file_id, line), certain) in reference_sites(store, candidate.id) {
+        for ((file_id, line), certain) in reference_sites(store, candidate.definition.id) {
             let position = *verified_hit_files.entry(file_id).or_insert_with(|| {
                 let position =
                     *positions.get(store.get_file_by_id(file_id).ok()??.path.as_path())?;
@@ -2350,7 +2377,7 @@ fn refs_with_index(
             Some(target)
                 if reported > 1
                     && !defines(position, line)
-                    && targets.all(|other| other.id == target.id) =>
+                    && targets.all(|other| other.definition.id == target.definition.id) =>
             {
                 format!(
                     " -> {}:{} (pinned index)",
@@ -2405,7 +2432,10 @@ fn refs_with_index(
     prefer_hit_locations(body_lines, max_bytes, |body_lines| {
         let mut body_state = body_lines.map(Bodies::new);
         let mut bodies = body_state.as_mut();
-        let mut out = format!("{name}: {reported} definition(s)");
+        let mut out = format!("{name}: {implementations} definition(s)");
+        if declarations != 0 {
+            let _ = write!(out, ", {declarations} declaration(s)");
+        }
         if searched < files.len() {
             let _ = write!(
                 out,
@@ -2422,20 +2452,23 @@ fn refs_with_index(
             .take(limit)
         {
             let file = &files[candidate.file];
+            let definition = candidate.definition;
             let _ = writeln!(
                 out,
-                "  {}:{} {} {}",
+                "  {}:{} {}{} {}",
                 file.path,
                 candidate.line,
-                kind_label(candidate.kind),
-                candidate.qualified
+                kind_label(definition.kind),
+                if definition.declaration_only {
+                    " declaration"
+                } else {
+                    ""
+                },
+                definition.qualified
             );
-            if reported <= DEFINITION_BODIES
+            if expand(definition)
             && let Some(bodies) = bodies.as_deref_mut()
-            && let Some(definitions) = index.serve(file).1
-            && let Some(definition) = definitions
-                .iter()
-                .find(|definition| definition.id == candidate.id)
+            && let Some(definitions) = &served[candidate.file]
             // A constructor inside a class printed whole is already shown.
             && !above.get(&candidate.file).is_some_and(|shown| {
                 shown
@@ -2455,33 +2488,37 @@ fn refs_with_index(
                         &mut out,
                         bodies,
                         file,
-                        &definitions,
+                        definitions,
                         (definition, candidate.line),
                         &hits,
                     ));
             }
         }
         if reported > limit {
-            let _ = writeln!(out, "  ... {} more definitions", reported - limit);
+            let label = if declarations == 0 {
+                "definitions"
+            } else {
+                "locations"
+            };
+            let _ = writeln!(out, "  ... {} more {label}", reported - limit);
         }
         // What each definition uses is printed after the references. Both spend
         // what the definitions left of the budget: the references their share of
         // it, and more when the used declarations do not want all of the rest.
         let mut used = Vec::new();
         let mut reserved = 0;
-        if reported <= DEFINITION_BODIES
-            && let Some(bodies) = bodies.as_deref_mut()
-        {
+        if let Some(bodies) = bodies.as_deref_mut() {
             for candidate in candidates
                 .iter()
                 .filter(|candidate| candidate.wanted)
                 .take(limit)
+                .filter(|candidate| expand(candidate.definition))
             {
-                if let Some(owner) = index.locate(root, candidate.id) {
+                if let Some(owner) = index.locate(root, candidate.definition.id) {
                     let targets = used_by(index, root, &owner, USED_DECLARATIONS, |target| {
                         bodies.shows(target)
                     });
-                    used.push((candidate.qualified.as_str(), targets));
+                    used.push((candidate.definition.qualified.as_str(), targets));
                 }
             }
             let wanted = used
@@ -2978,6 +3015,7 @@ fn read_selector(
                     {
                         found.retain(|definition| is_scope_kind(definition.kind));
                     }
+                    found.sort_by_key(|def| def.declaration_only);
                     for definition in &found {
                         page.declaration(out, &mut budget, definition, None);
                         list_used_pointers(
@@ -3009,7 +3047,7 @@ fn read_selector(
                         out.push('\n');
                     }
                 }
-                None => match approximate_declaration(&lines, &wanted) {
+                None => match approximate_declaration(&file.path, &text, &lines, &wanted) {
                     Some((first, last)) => page.block(
                         out,
                         &mut approximate_budget,
@@ -3033,8 +3071,31 @@ fn read_selector(
 
 /// Without index facts: the declaration line that mentions the last name
 /// segment, through the end of the block it opens.
-fn approximate_declaration(lines: &[&str], wanted: &[&str]) -> Option<(u32, u32)> {
+fn approximate_declaration(
+    path: &str,
+    text: &str,
+    lines: &[&str],
+    wanted: &[&str],
+) -> Option<(u32, u32)> {
     let (last, owners) = wanted.split_last()?;
+    // The first textual Python match may be a typing signature. Reuse the
+    // same live declarations as find when there is a unique implementation.
+    if path.ends_with(".py") && text.len() <= SOURCE_SCAN_FILE_BYTES && text.contains("overload") {
+        use codestory_indexer::qualified_callable::{CallableOwner, qualified_callable_ranges};
+        if let Some(owner) = owners.last() {
+            let ranges = qualified_callable_ranges(text, &CallableOwner::PythonClass(owner), last);
+            if let [body] = ranges.as_slice() {
+                return Some((*body.start(), *body.end()));
+            }
+        } else if let Some(spans) = codestory_indexer::named_callable_spans(Path::new(path), text) {
+            let mut bodies = spans.iter().filter(|(name, _)| name == last);
+            if let Some((_, body)) = bodies.next()
+                && bodies.next().is_none()
+            {
+                return Some((body.start_line, body.end_line));
+            }
+        }
+    }
     let mut from = 0;
     for owner in owners {
         if let Some(at) = declaration_line(lines, owner, from) {

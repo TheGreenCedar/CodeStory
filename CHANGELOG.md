@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Before indexing or immediately after an edit, `cs find --question` can show the current implementation, a helper and matching tests together. Ask for a method and its tests to see direct mentions first, followed by possible matches from indexed test files. The reply distinguishes word matches from verified calls.
-- Ask about a function by name to see its body ahead of shorter tests that call it. In Python, use `orders.submit` or `orders.Queue.run` to distinguish functions and methods with the same name.
+- Ask about a function by name to see its body ahead of shorter tests that call it. In Python, use `orders.submit` or `orders.Queue.run` to distinguish functions and methods with the same name. Lookups put the implementation ahead of recognized `@overload` signatures. You can still read each signature by line.
 - `cs find --question` can show a complete first match past 40 lines while keeping short alternatives. It preserves leading words such as `export default` and favors a complete branch when the whole function won’t fit.
 - When you paste a long issue report into an unindexed checkout, lookup uses clues from the report to choose which files to read and which passages to show.
 - `cs refs` and `cs find --question` show different callers and callees before repeated calls between the same two functions. `cs refs --changed` shows one example per caller, leaving room for other tests. When several calls share a line, `cs read` lists their definitions in order of use where the index records their positions.

@@ -845,6 +845,7 @@ fn parsed_bodies<T>(
     let language = get_language_for_ext(path.extension()?.to_str()?)?;
     let began = std::time::Instant::now();
     let tree = parse_bounded(&language, source, began, scope)?;
+    let overloads = languages::python::overload_lines(language.language_name, &tree, source);
     let mut stack = vec![tree.root_node()];
     let mut visited = 0usize;
     let mut bodies = Vec::new();
@@ -878,6 +879,7 @@ fn parsed_bodies<T>(
             && body.is_named()
             && !body.is_missing()
             && !body.has_error()
+            && !overloads.contains(&(node.start_position().row as u32 + 1))
         {
             let span = match language.language_name {
                 "python" => ts_node_graph_span(languages::python::callable_declaration_node(node)),

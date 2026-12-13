@@ -146,6 +146,75 @@ fn python_decorator_mentions_are_references_to_one_definition() -> Result<()> {
 }
 
 #[test]
+fn python_overload_signatures_are_declarations_and_remain_readable() -> Result<()> {
+    let source = r#"from typing_extensions import overload as variant
+import typing as t
+@variant
+def parse_item(key: str): ...
+@t.overload
+def parse_item(key: bytes):
+    """Raw bytes."""
+    pass
+def parse_item(key): return str(key)
+@local.overload
+def registered(key): pass
+"#;
+    let path = Path::new("reader.py");
+    let config = get_language_for_ext("py").unwrap();
+    let indexed = index_file(path, source, &config, None, None)?;
+    let mut roles = indexed
+        .occurrences
+        .iter()
+        .filter(|occ| {
+            matches!(
+                occ.kind,
+                OccurrenceKind::DECLARATION | OccurrenceKind::DEFINITION
+            ) && indexed
+                .nodes
+                .iter()
+                .any(|node| node.id.0 == occ.element_id && node.kind == NodeKind::FUNCTION)
+        })
+        .map(|occ| (occ.location.start_line, occ.kind))
+        .collect::<Vec<_>>();
+    roles.sort_by_key(|(line, _)| *line);
+    assert_eq!(
+        roles,
+        [
+            (4, OccurrenceKind::DECLARATION),
+            (6, OccurrenceKind::DECLARATION),
+            (9, OccurrenceKind::DEFINITION),
+            (11, OccurrenceKind::DEFINITION),
+        ]
+    );
+    let mut names = named_callable_spans(path, source)
+        .unwrap()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["parse_item", "registered"]);
+    // A local decorator can shadow a perfectly valid import.
+    let nested = "from typing import overload\ndef wrapper(overload):\n    @overload\n    def inner(): return 42\n    return inner\n";
+    let spans = named_callable_spans(path, nested).unwrap();
+    assert!(spans.iter().any(|(name, _)| *name == "inner"));
+    let guarded = r#"import typing as types
+if types.TYPE_CHECKING:
+    from typing import overload as signature
+else:
+    from registry import signature
+@signature
+def convert(data: bytes): ...
+@signature
+def convert(data: str): ...
+def convert(data): return str(data)
+"#;
+    let spans = named_callable_spans(path, guarded).unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].1.start_line, 10);
+    Ok(())
+}
+
+#[test]
 fn python_decorator_arguments_keep_lexical_call_owners_and_receiver_edges() -> Result<()> {
     let source = r#"def case_values():
     return []

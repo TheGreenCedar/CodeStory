@@ -243,7 +243,7 @@ pub fn find_implementations(
         let line_budget = body_lines.unwrap_or(0);
         let mut remaining = line_budget.div_ceil(3);
         let exact = callable_search::single_named_hit(&result.hits, question);
-        let mut first_fits = false;
+        let mut whole_first = None;
         let mut stale = result.rejected.len();
         for (position, hit) in result.hits.iter().enumerate() {
             let Some(home) = index.open(root, hit.file_id) else {
@@ -280,8 +280,8 @@ pub fn find_implementations(
                 } else {
                     remaining.div_ceil(slots)
                 };
-            if roots.len() == 1 {
-                first_fits = required <= share;
+            if roots.len() == 1 && required <= share {
+                whole_first = Some(position);
             }
             let lines = share.min(required);
             remaining -= lines;
@@ -369,7 +369,10 @@ pub fn find_implementations(
         } else {
             max_bytes.saturating_sub(out.len())
         };
-        let limits = excerpt_limits(space, demand, excerpts.len(), first_fits);
+        // Match the line policy above. Only a uniquely named first hit can
+        // spend more than half the source budget on one complete body.
+        let protect_first = whole_first.is_some_and(|i| exact == Some(i) || demand[0] <= space / 2);
+        let limits = excerpt_limits(space, demand, excerpts.len(), protect_first);
         let start = out.len();
         let mut shown = 0;
         for (excerpt, &cap) in excerpts.iter().zip(&limits) {
@@ -591,9 +594,9 @@ fn excerpt_limits(
     space: usize,
     mut demand: Vec<usize>,
     declarations: usize,
-    first_fits: bool,
+    protect_first: bool,
 ) -> Vec<usize> {
-    if !first_fits || declarations == 0 || demand[0] > space / 2 {
+    if !protect_first || declarations == 0 {
         return section_limits(space, demand);
     }
     let fair = section_limits(space, demand.clone());

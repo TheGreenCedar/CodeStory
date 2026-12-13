@@ -54,6 +54,7 @@ pub fn qualified_callable_ranges(
             .and_then(|node| node.utf8_text(source.as_bytes()).ok())
             == Some(text)
     };
+    let overloads = crate::languages::python::overload_lines(config.language_name, &tree, source);
     let mut lines = Vec::new();
     walk_tree_nodes(tree.root_node(), &mut |node| {
         let field = |name| node.child_by_field_name(name);
@@ -91,7 +92,10 @@ pub fn qualified_callable_ranges(
             }
             _ => false,
         };
-        if correct && let Some(named) = field("name") {
+        if correct
+            && !overloads.contains(&(node.start_position().row as u32 + 1))
+            && let Some(named) = field("name")
+        {
             let first = named.start_position().row as u32 + 1;
             let last = node.end_position().row as u32 + 1;
             lines.push(first..=last);
