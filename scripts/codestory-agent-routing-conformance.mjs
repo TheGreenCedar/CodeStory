@@ -234,6 +234,10 @@ export function materializeRoutingRequests(projectRoot) {
 }
 
 export const STATIC_PARITY_HOSTS = deepFreeze({
+  codex: {
+    metadata: ".codex-plugin/plugin.json",
+    rule: "skills/codestory-grounding/SKILL.md",
+  },
   cursor: {
     metadata: ".cursor-plugin/plugin.json",
     rule: "rules/codestory.mdc",
@@ -258,9 +262,7 @@ export const STATIC_ROSTER_PATHS = Object.freeze([
   "generated-mcp-catalog.json",
   "mcp.json",
   "scripts/codestory-mcp.cjs",
-  ".claude-plugin/plugin.json",
-  ".github/plugin/plugin.json",
-  ".cursor-plugin/plugin.json",
+  ...new Set(Object.values(STATIC_PARITY_HOSTS).map(({ metadata }) => metadata)),
   "hooks/codestory-runtime.cjs",
   "scripts/codestory-dev-cli-contract.cjs",
   "mcp.cursor.json",
@@ -2004,6 +2006,7 @@ export async function validateStaticHostParity(pluginRoot, expectedIdentity) {
   if (portable.name !== expectedIdentity.package.name || portable.version !== expectedIdentity.package.version) {
     fail("portable package metadata does not match expected package identity");
   }
+  if (Object.hasOwn(portable, "hooks")) fail("portable metadata registers hooks");
   if (pin.cli_version !== expectedIdentity.cli.version) fail("CLI pin does not match expected CLI identity");
   if (launcherSha256 !== expectedIdentity.launcher.sha256) fail("launcher bytes do not match expected launcher identity");
   if (catalog.wireContract?.publicationStampSchemaVersion !== expectedIdentity.publication.schema_version) {

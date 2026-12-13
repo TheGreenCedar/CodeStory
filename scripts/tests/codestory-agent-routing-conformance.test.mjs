@@ -2132,15 +2132,16 @@ function staticIdentityFor(root) {
   return staticIdentity;
 }
 
-test("static Cursor Claude Code and Copilot surfaces bind one package launcher and canonical skill", async () => {
-  assert.deepEqual(Object.keys(STATIC_PARITY_HOSTS), ["cursor", "claude_code", "copilot_cli", "copilot_editor"]);
+test("host manifests bind one package launcher and canonical skill", async () => {
+  const hosts = ["codex", "cursor", "claude_code", "copilot_cli", "copilot_editor"];
+  assert.deepEqual(Object.keys(STATIC_PARITY_HOSTS), hosts);
   const manifest = JSON.parse(await readFile(join(pluginRoot, "plugin.json"), "utf8"));
   const staticIdentity = staticIdentityFor(pluginRoot);
 
   const report = await validateStaticHostParity(pluginRoot, staticIdentity);
   assert.equal(report.schema_version, 2);
   assert.equal(report.status, "pass");
-  assert.deepEqual(report.hosts.map(({ host }) => host), ["cursor", "claude_code", "copilot_cli", "copilot_editor"]);
+  assert.deepEqual(report.hosts.map(({ host }) => host), hosts);
   for (const host of report.hosts) {
     assert.equal(host.package_version, manifest.version);
     assert.equal(host.launcher_sha256, staticIdentity.launcher.sha256);
@@ -2168,14 +2169,15 @@ test("static parity rejects substituted bytes, session hooks and metadata drift"
     await assert.rejects(validateStaticHostParity(root, launcherIdentity), /implicit hook/u);
     rmSync(autoLoaded);
 
-    const copilotMetadataPath = join(root, ".github", "plugin", "plugin.json");
-    const metadata = JSON.parse(readFileSync(copilotMetadataPath, "utf8"));
-    metadata.hooks = "hooks/other.json";
-    writeFileSync(copilotMetadataPath, JSON.stringify(metadata));
-    const driftedMetadata = staticIdentityFor(root);
-    await assert.rejects(validateStaticHostParity(root, driftedMetadata), /registers hooks/u);
+    for (const dir of [".codex-plugin", ".claude-plugin", ".cursor-plugin", ".github/plugin", "."]) {
+      const path = join(root, dir, "plugin.json");
+      const original = readFileSync(path, "utf8");
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(original), hooks: "hooks/other.json" }));
+      await assert.rejects(validateStaticHostParity(root, staticIdentityFor(root)), /registers hooks/u, dir);
+      await assert.rejects(validateStaticHostParity(root, launcherIdentity), /static digest roster/u, dir);
+      writeFileSync(path, original);
+    }
 
-    cpSync(join(pluginRoot, ".github", "plugin", "plugin.json"), copilotMetadataPath);
     const authenticatedSkill = staticIdentityFor(root);
     writeFileSync(join(root, "skills", "codestory-grounding", "SKILL.md"), "---\nname: codestory-grounding\n---\n# CodeStory Grounding\n");
     await assert.rejects(validateStaticHostParity(root, authenticatedSkill), /static digest roster.*SKILL\.md/u);
