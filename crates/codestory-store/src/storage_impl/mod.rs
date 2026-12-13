@@ -137,6 +137,26 @@ const RAW_CALL_EDGES_BY_EFFECTIVE_SOURCE_SQL: &str = "SELECT e.id, e.source_node
        AND e.resolved_source_node_id IS NULL
      ORDER BY id ASC";
 
+// Give every caller a turn before a second site in the same function.
+// Do this before limiting rows. Index IDs can change across checkouts.
+const RAW_CALLERS_SQL: &str = "
+    WITH calls(id) AS (
+        SELECT id FROM edge INDEXED BY idx_edge_kind_resolved_target
+        WHERE kind = ?2 AND resolved_target_node_id = ?1
+        UNION ALL
+        SELECT id FROM edge INDEXED BY idx_edge_kind_target
+        WHERE kind = ?2 AND target_node_id = ?1 AND resolved_target_node_id IS NULL
+    )
+    SELECT e.id, e.source_node_id, e.target_node_id, e.kind, e.file_node_id, e.line,
+           e.resolved_source_node_id, e.resolved_target_node_id, e.confidence,
+           e.callsite_identity, e.certainty, e.candidate_target_node_ids
+    FROM calls JOIN edge e ON e.id = calls.id
+    LEFT JOIN file f ON f.id = e.file_node_id
+    ORDER BY ROW_NUMBER() OVER (
+        PARTITION BY COALESCE(e.resolved_source_node_id, e.source_node_id)
+        ORDER BY e.line NULLS LAST, e.id
+    ), f.path, e.line, e.id";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoundedRawCallEdges {
     pub edges: Vec<Edge>,
@@ -8532,14 +8552,33 @@ impl Storage {
         source_node_id: NodeId,
         maximum: u32,
     ) -> Result<BoundedRawCallEdges, StorageError> {
-        let sql = format!("{RAW_CALL_EDGES_BY_EFFECTIVE_SOURCE_SQL} LIMIT ?3");
+        self.bounded_calls(
+            RAW_CALL_EDGES_BY_EFFECTIVE_SOURCE_SQL,
+            source_node_id,
+            maximum,
+        )
+    }
+
+    /// Incoming calls for a changed declaration, in rounds of distinct
+    /// callers. The runtime still verifies the binding and current source.
+    pub fn get_bounded_raw_callers(
+        &self,
+        target: NodeId,
+        maximum: u32,
+    ) -> Result<BoundedRawCallEdges, StorageError> {
+        self.bounded_calls(RAW_CALLERS_SQL, target, maximum)
+    }
+
+    fn bounded_calls(
+        &self,
+        query: &str,
+        node_id: NodeId,
+        maximum: u32,
+    ) -> Result<BoundedRawCallEdges, StorageError> {
+        let sql = format!("{query} LIMIT ?3");
         let mut stmt = self.conn.prepare(&sql)?;
         let query_limit = i64::from(maximum) + 1;
-        let mut rows = stmt.query(params![
-            source_node_id.0,
-            EdgeKind::CALL as i32,
-            query_limit
-        ])?;
+        let mut rows = stmt.query(params![node_id.0, EdgeKind::CALL as i32, query_limit])?;
         let mut edges = Vec::new();
         while let Some(row) = rows.next()? {
             edges.push(Self::edge_from_row(row)?);

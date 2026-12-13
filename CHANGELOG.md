@@ -5,6 +5,7 @@
 - Before indexing or immediately after an edit, `cs find --question` can show the current implementation, a helper and matching tests together. The reply labels live text separately from verified calls.
 - Ask about a function by name to see its body ahead of shorter tests that call it. For long functions, the excerpt favors a complete branch that fits the reply. In Python, use `orders.submit` or `orders.Queue.run` to distinguish functions and methods with the same name.
 - When you paste a long issue report into an unindexed checkout, lookup uses clues from the report to choose which files to read and which passages to show.
+- `cs refs --changed` shows one example per caller of a changed function. Repeated calls inside a single test leave room for other tests.
 - Python indexing recognizes decorator uses as references and keeps calls in type stubs out of runtime evidence. Rust methods stay attached to the local type when another module defines an associated type of the same name.
 - Fixed a crash in development builds when indexing chained calls such as `build().first().second()` in Swift and PHP.
 - Rerun `codestory-cli setup` for your host to get examples that call its installed launcher even when `cs` is missing from your shell path.

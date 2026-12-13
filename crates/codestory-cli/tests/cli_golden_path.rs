@@ -982,7 +982,9 @@ fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
     fs::write(root.join("delay.go"), original).unwrap();
     fs::write(
         root.join("caller.go"),
-        "package adjust\nfunc Schedule() int {\n    return Delay()\n}\n",
+        "package adjust\nfunc Schedule() int {\n    return Delay()\n}\n\
+         func First() int {\n    _ = Cutoff()\n    _ = Cutoff()\n    return Cutoff()\n}\n\
+         func Second() int { return Cutoff() }\nfunc Third() int { return Cutoff() }\n",
     )
     .unwrap();
     fs::write(root.join("delay_test.go"), "package adjust\nimport \"testing\"\nfunc TestDelay(t *testing.T) { if Delay() < 1 { t.Fatal(\"delay\") } }\n").unwrap();
@@ -1075,6 +1077,22 @@ fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
         "{live}"
     );
     let changed = lookup(&["refs", "--changed"]);
+    // Repeated calls inside one function must not crowd out other callers.
+    // Use source order even when index identities differ across checkouts.
+    let sites = |text: &str| {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("  caller caller.go:"))
+            .filter_map(|line| line.split_once(" | "))
+            .map(|(site, _)| site.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let all = lookup(&["refs", "--changed", "--limit", "20"]);
+    assert_eq!(
+        sites(&all),
+        ["3 Schedule", "6 First", "10 Second", "11 Third"],
+        "{all}"
+    );
+    assert_eq!(sites(&changed), sites(&all), "{changed}");
     assert!(
         changed.contains("+4     return 101") && changed.contains("+8     return 23"),
         "{changed}"

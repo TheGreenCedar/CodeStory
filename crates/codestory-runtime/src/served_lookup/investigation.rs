@@ -935,19 +935,17 @@ fn show_changed_callers(
         if let Some(&name) = name_segments(&def.name).last() {
             names.push(name.to_string());
         }
-        let Ok(edges) = index.store.get_bounded_raw_incident_edges(def.node_id, 128) else {
+        let Ok(edges) = index.store.get_bounded_raw_callers(def.node_id, 128) else {
             unavailable += 1;
             continue;
         };
         if edges.truncated {
             out.push_str("Only a bounded set of indexed edges was inspected.\n");
         }
-        let mut printed = BTreeSet::new();
+        let mut printed = HashSet::new();
         for edge in edges.edges {
-            if edge.kind != EdgeKind::CALL || edge.effective_target() != def.node_id {
-                continue;
-            }
-            if index.relationship_outside_scope(root, &edge) {
+            let source = edge.effective_source();
+            if printed.contains(&source) || index.relationship_outside_scope(root, &edge) {
                 continue;
             }
             if !is_certain(&edge) || !edge.candidate_targets.is_empty() {
@@ -959,15 +957,13 @@ fn show_changed_callers(
                 continue;
             };
             let Some(caller) = index
-                .locate(root, edge.effective_source())
+                .locate(root, source)
                 .filter(|caller| caller.owns_callsite(&edge, line))
             else {
                 unavailable += 1;
                 continue;
             };
-            if !printed.insert((caller.home.id, line, caller.definition().id)) {
-                continue;
-            }
+            printed.insert(source);
             if sites == limit {
                 out.push_str("Additional pinned callers omitted (--limit).\n");
                 break;

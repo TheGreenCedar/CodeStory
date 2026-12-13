@@ -14286,6 +14286,28 @@ fn raw_call_edges_by_effective_source_match_the_broad_edge_filter() -> Result<()
             .get_raw_call_edges_by_effective_source(NodeId(22))?
             .is_empty()
     );
+
+    // Calls redirected to another target do not count against the limit.
+    let incoming = storage.get_bounded_raw_callers(NodeId(22), 1)?;
+    assert!(!incoming.truncated);
+    assert_eq!(incoming.edges[0].id, EdgeId(3));
+    let mut repeated: Vec<_> = (10..160)
+        .map(|i| Edge {
+            id: EdgeId(i),
+            source: NodeId(10),
+            target: NodeId(21),
+            kind: EdgeKind::CALL,
+            file_node_id: Some(NodeId(1)),
+            line: Some(i as u32),
+            ..Default::default()
+        })
+        .collect();
+    repeated.last_mut().unwrap().resolved_source = Some(NodeId(11));
+    storage.insert_edges_batch(&repeated)?;
+    let calls = storage.get_bounded_raw_callers(NodeId(21), 2)?;
+    assert!(calls.truncated);
+    assert_eq!(calls.edges[0], *raw_uncertain);
+    assert_eq!(calls.edges[1].id, EdgeId(159));
     Ok(())
 }
 
@@ -14376,6 +14398,18 @@ fn raw_route_edge_lookup_costs_less_vm_work_than_the_broad_edge_scan() -> Result
     })?;
     let (selective_edges, selective_callbacks) =
         count_vm_steps(&|| storage.get_raw_call_edges_by_effective_source(NodeId(ROUTE_NODE_ID)))?;
+    let (callers, caller_callbacks) = count_vm_steps(&|| {
+        Ok(storage
+            .get_bounded_raw_callers(NodeId(ROUTE_NODE_ID), 128)?
+            .edges)
+    })?;
+    assert_eq!(callers.len(), 4);
+    assert!(
+        callers
+            .iter()
+            .all(|e| e.effective_target() == NodeId(ROUTE_NODE_ID))
+    );
+    assert!(broad_callbacks > caller_callbacks.saturating_mul(5));
 
     assert!(
         !selective_edges.is_empty(),
@@ -14390,7 +14424,7 @@ fn raw_route_edge_lookup_costs_less_vm_work_than_the_broad_edge_scan() -> Result
         "representative route lookup VM work did not improve enough: broad={broad_callbacks}, selective={selective_callbacks}"
     );
     eprintln!(
-        "raw route edge representative proof: nodes={REPRESENTATIVE_NODE_COUNT} edges={REPRESENTATIVE_EDGE_COUNT} broad_callbacks={broad_callbacks} selective_callbacks={selective_callbacks}"
+        "raw route edge representative proof: nodes={REPRESENTATIVE_NODE_COUNT} edges={REPRESENTATIVE_EDGE_COUNT} broad_callbacks={broad_callbacks} selective_callbacks={selective_callbacks} caller_callbacks={caller_callbacks}"
     );
     Ok(())
 }
