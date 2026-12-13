@@ -9,6 +9,5 @@
   "repository": "https://github.com/TheGreenCedar/CodeStory",
   "license": "Apache-2.0",
   "keywords": ["codestory", "cursor", "grounding", "mcp", "local"],
-  "hooks": "./hooks/cursor-hooks.json",
   "mcpServers": "./mcp.cursor.json"
 }

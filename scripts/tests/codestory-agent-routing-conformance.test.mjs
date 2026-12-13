@@ -2138,20 +2138,18 @@ test("static Cursor Claude Code and Copilot surfaces bind one package launcher a
   const staticIdentity = staticIdentityFor(pluginRoot);
 
   const report = await validateStaticHostParity(pluginRoot, staticIdentity);
+  assert.equal(report.schema_version, 2);
   assert.equal(report.status, "pass");
   assert.deepEqual(report.hosts.map(({ host }) => host), ["cursor", "claude_code", "copilot_cli", "copilot_editor"]);
   for (const host of report.hosts) {
     assert.equal(host.package_version, manifest.version);
     assert.equal(host.launcher_sha256, staticIdentity.launcher.sha256);
     assert.equal(host.rule_sha256.length, 64);
-    assert.equal(host.hook_sha256.length, 64);
     assert.equal(host.model_routing_evaluated, false);
   }
-
-
 });
 
-test("static parity rejects substituted bytes invalid or no-op hooks and metadata drift", async () => {
+test("static parity rejects substituted bytes, session hooks and metadata drift", async () => {
   const root = mkdtempSync(join(tmpdir(), "codestory-routing-static-"));
   cpSync(pluginRoot, root, { recursive: true });
   try {
@@ -2165,24 +2163,17 @@ test("static parity rejects substituted bytes invalid or no-op hooks and metadat
     await assert.rejects(validateStaticHostParity(root, launcherIdentity), /static digest roster.*codestory-mcp/u);
 
     cpSync(join(pluginRoot, "scripts", "codestory-mcp.cjs"), join(root, "scripts", "codestory-mcp.cjs"));
-    writeFileSync(join(root, "hooks", "copilot-hooks.json"), "{not-json}\n");
-    const invalidJson = staticIdentityFor(root);
-    await assert.rejects(validateStaticHostParity(root, invalidJson), /hook.*canonical JSON/u);
+    const autoLoaded = join(root, "hooks", "hooks.json");
+    writeFileSync(autoLoaded, JSON.stringify({ hooks: {} }));
+    await assert.rejects(validateStaticHostParity(root, launcherIdentity), /implicit hook/u);
+    rmSync(autoLoaded);
 
-    writeFileSync(join(root, "hooks", "copilot-hooks.json"), JSON.stringify({
-      version: 1,
-      hooks: { sessionStart: [{ type: "command", bash: "echo codestory-activate.cjs", powershell: "echo codestory-activate.cjs", timeoutSec: 300 }] },
-    }));
-    const noOpHook = staticIdentityFor(root);
-    await assert.rejects(validateStaticHostParity(root, noOpHook), /hook command is not the canonical launcher/u);
-
-    cpSync(join(pluginRoot, "hooks", "copilot-hooks.json"), join(root, "hooks", "copilot-hooks.json"));
     const copilotMetadataPath = join(root, ".github", "plugin", "plugin.json");
     const metadata = JSON.parse(readFileSync(copilotMetadataPath, "utf8"));
     metadata.hooks = "hooks/other.json";
     writeFileSync(copilotMetadataPath, JSON.stringify(metadata));
     const driftedMetadata = staticIdentityFor(root);
-    await assert.rejects(validateStaticHostParity(root, driftedMetadata), /metadata does not bind/u);
+    await assert.rejects(validateStaticHostParity(root, driftedMetadata), /registers hooks/u);
 
     cpSync(join(pluginRoot, ".github", "plugin", "plugin.json"), copilotMetadataPath);
     const authenticatedSkill = staticIdentityFor(root);
@@ -2229,7 +2220,6 @@ Call the CodeStory tool that matches the task. The codestory-grounding skill own
 
     for (const relativePath of [
       ".cursor-plugin/plugin.json",
-      "hooks/cursor-hooks.json",
       "mcp.cursor.json",
       "rules/codestory.mdc",
     ]) {

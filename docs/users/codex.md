@@ -1,9 +1,8 @@
 # Codex
 
-Codex is CodeStory's reference host. The plugin supplies the MCP adapter,
-grounding skill, lightweight repository hooks, and a version-matched native
-CLI. Repository questions route through one multi-project MCP process; every
-tool call still names its repository explicitly.
+The plugin supplies a grounding skill, an MCP adapter and a matching native
+CLI. One process can serve multiple repositories. Each tool call names its
+repository by absolute path.
 
 ## Set up shell lookups
 
@@ -108,7 +107,7 @@ later request to that CLI without another restart.
 | No CodeStory tools | Confirm the plugin is installed, then start a fresh host session |
 | Resources exist but CodeStory tools are hidden | Report the Codex tool-visibility problem; an unscoped resource cannot safely choose a repository |
 | First request is preparing | Let the agent wait for the returned delay and retry the same tool |
-| Wrong repository appears | Retry with the target repository's absolute `project` path; hooks do not route requests |
+| Wrong repository appears | Retry with the target repository's absolute `project` path |
 | `runtime_update.state=available` | Keep working if surfaces remain allowed; restart when `restart_recommended=true` |
 | `repair_setup` | The managed CLI failed to launch or prove compatibility; follow the returned next call |
 | Windows update says `Access is denied` | Close stale Codex windows using the old plugin, replace the package, and start a fresh host |
@@ -119,8 +118,6 @@ converge. Maintainer backend evidence is in the
 
 ## Host boundary
 
-Codex supplies the complete managed path. Cursor, Claude Code, and Copilot may
-need manual MCP configuration and do not all provide the same hook or skill
-coverage. See the [host comparison](README.md#pick-your-host).
+See the [host comparison](README.md#pick-your-host) for differences in setup and available skills.
 
 Plugin package details: [CodeStory plugin](../../plugins/codestory/README.md).

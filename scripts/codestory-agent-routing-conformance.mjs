@@ -236,22 +236,18 @@ export function materializeRoutingRequests(projectRoot) {
 export const STATIC_PARITY_HOSTS = deepFreeze({
   cursor: {
     metadata: ".cursor-plugin/plugin.json",
-    hook: "hooks/cursor-hooks.json",
     rule: "rules/codestory.mdc",
   },
   claude_code: {
     metadata: ".claude-plugin/plugin.json",
-    hook: "hooks/claude-codex-hooks.json",
     rule: "skills/codestory-grounding/SKILL.md",
   },
   copilot_cli: {
     metadata: ".github/plugin/plugin.json",
-    hook: "hooks/copilot-hooks.json",
     rule: "skills/codestory-grounding/SKILL.md",
   },
   copilot_editor: {
     metadata: ".github/plugin/plugin.json",
-    hook: "hooks/copilot-hooks.json",
     rule: "skills/codestory-grounding/SKILL.md",
   },
 });
@@ -265,12 +261,8 @@ export const STATIC_ROSTER_PATHS = Object.freeze([
   ".claude-plugin/plugin.json",
   ".github/plugin/plugin.json",
   ".cursor-plugin/plugin.json",
-  "hooks/claude-codex-hooks.json",
-  "hooks/codestory-activate.cjs",
   "hooks/codestory-runtime.cjs",
   "scripts/codestory-dev-cli-contract.cjs",
-  "hooks/copilot-hooks.json",
-  "hooks/cursor-hooks.json",
   "mcp.cursor.json",
   "rules/codestory.mdc",
   "skills/codestory-grounding/SKILL.md",
@@ -1998,6 +1990,9 @@ export async function validateStaticHostParity(pluginRoot, expectedIdentity) {
     if (!SHA256.test(digest) || /^0{64}$/u.test(digest)) fail(`expected static digest roster ${path} is invalid`);
     if (await fileSha256(resolve(root, path)) !== digest) fail(`static digest roster ${path} does not match package bytes`);
   }
+  if (lstatSync(resolve(root, "hooks/hooks.json"), { throwIfNoEntry: false })) {
+    fail("plugin contains an implicit hook registration");
+  }
   const portable = await readJson(resolve(root, "plugin.json"), "portable plugin manifest");
   const pin = await readJson(resolve(root, "cli-version.json"), "CLI version pin");
   const catalog = await readJson(resolve(root, "generated-mcp-catalog.json"), "generated MCP catalog");
@@ -2045,57 +2040,18 @@ export async function validateStaticHostParity(pluginRoot, expectedIdentity) {
   const hosts = [];
   for (const [host, inputs] of Object.entries(STATIC_PARITY_HOSTS)) {
     const metadataPath = resolve(root, inputs.metadata);
-    const hookPath = resolve(root, inputs.hook);
     const rulePath = resolve(root, inputs.rule);
     const metadata = await readJson(metadataPath, `${host} metadata`);
-    const hook = await readJson(hookPath, `${host} hook`);
-    const hookText = await readFile(hookPath, "utf8");
     const ruleText = await readFile(rulePath, "utf8");
     if (metadata.name !== "codestory" || metadata.version !== portable.version) {
       fail(`${host} metadata does not match the portable package`);
     }
-    const expectedHook = host === "claude_code" || host === "cursor"
-      ? `./${inputs.hook}`
-      : inputs.hook;
-    if (metadata.hooks !== expectedHook) fail(`${host} metadata does not bind its declared hook`);
+    if (Object.hasOwn(metadata, "hooks")) fail(`${host} metadata registers hooks`);
     if (host === "cursor" && metadata.mcpServers !== "./mcp.cursor.json") {
       fail("cursor metadata does not bind its declared MCP manifest");
     }
     if (host.startsWith("copilot") && metadata.skills !== "skills/") {
       fail(`${host} metadata does not bind the canonical rule/skill directory`);
-    }
-    if (host === "cursor") {
-      const sessionStart = hook.hooks?.sessionStart;
-      if (hook.version !== 1 || !Array.isArray(sessionStart) || sessionStart.length !== 1) {
-        fail("cursor hook structure is invalid");
-      }
-      const command = sessionStart[0];
-      requireExactKeys(command, ["command", "timeout"], "cursor hook command");
-      if (command.command !== "node \"${CURSOR_PLUGIN_ROOT}/hooks/codestory-activate.cjs\""
-          || command.timeout !== 300) fail("cursor hook command is not the canonical launcher");
-    } else if (host === "claude_code") {
-      const sessionStart = hook.hooks?.SessionStart;
-      if (!Array.isArray(sessionStart) || sessionStart.length !== 1
-          || sessionStart[0].matcher !== "startup|resume|clear|compact"
-          || !Array.isArray(sessionStart[0].hooks) || sessionStart[0].hooks.length !== 1) {
-        fail("claude_code hook structure is invalid");
-      }
-      const command = sessionStart[0].hooks[0];
-      requireExactKeys(command, ["type", "command", "commandWindows", "timeout"], "claude_code hook command");
-      if (command.type !== "command"
-          || command.command !== "command -v node >/dev/null 2>&1 && node \"${CLAUDE_PLUGIN_ROOT}/hooks/codestory-activate.cjs\" || exit 0"
-          || command.commandWindows !== "if (Get-Command node -ErrorAction SilentlyContinue) { node \"$env:CLAUDE_PLUGIN_ROOT\\hooks\\codestory-activate.cjs\" }"
-          || command.timeout !== 300) fail("claude_code hook command is not the canonical launcher");
-    } else {
-      if (hook.version !== 1 || !Array.isArray(hook.hooks?.sessionStart) || hook.hooks.sessionStart.length !== 1) {
-        fail(`${host} hook structure is invalid`);
-      }
-      const command = hook.hooks.sessionStart[0];
-      requireExactKeys(command, ["type", "bash", "powershell", "timeoutSec"], `${host} hook command`);
-      if (command.type !== "command"
-          || command.bash !== "node \"${PLUGIN_ROOT}/hooks/codestory-activate.cjs\""
-          || command.powershell !== "node \"${PLUGIN_ROOT}\\hooks\\codestory-activate.cjs\""
-          || command.timeoutSec !== 300) fail(`${host} hook command is not the canonical launcher`);
     }
     if (host === "cursor") {
       if (!/^---\ndescription: [^\n]+\nglobs:\nalwaysApply: false\n---\n/u.test(ruleText)
@@ -2112,12 +2068,11 @@ export async function validateStaticHostParity(pluginRoot, expectedIdentity) {
       package_sha256: expectedIdentity.package.sha256,
       launcher_sha256: launcherSha256,
       metadata_sha256: await fileSha256(metadataPath),
-      hook_sha256: createHash("sha256").update(hookText).digest("hex"),
       rule_sha256: createHash("sha256").update(ruleText).digest("hex"),
       model_routing_evaluated: false,
     });
   }
-  return { schema_version: 1, status: "pass", hosts };
+  return { schema_version: 2, status: "pass", hosts };
 }
 
 function parseOptions(argv) {

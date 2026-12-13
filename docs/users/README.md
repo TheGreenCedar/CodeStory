@@ -18,21 +18,22 @@ plugin path, the first call downloads the matching runtime when needed. See
 | [Claude Code](claude-code.md) | `codestory-cli setup claude-code` | Lookup note in standing instructions |
 | OpenCode | `codestory-cli setup opencode` | Lookup note in its configuration directory or the repository with `--repo` |
 | Antigravity | `codestory-cli setup antigravity` | Lookup note in `~/.gemini/GEMINI.md` or the repository with `--repo` |
-| [Copilot CLI](copilot.md#copilot-cli) | Install hooks and configure MCP | Local session diagnostics and MCP lookups |
+| [Copilot CLI](copilot.md#copilot-cli) | Install the plugin and configure MCP | Grounding skill and MCP lookups |
 | [Copilot editor](copilot.md#copilot-editor) | Add repository instructions and optionally MCP | CodeStory evidence only when MCP is connected |
 
 ## Capability matrix
 
 The table describes the plugin and MCP setup for each host.
 
-| Host | MCP auto-start | Hooks | Grounding skill or rule | Managed CLI through adapter |
-| --- | --- | --- | --- | --- |
-| Codex | Yes | Yes | Full skill | Yes |
-| Cursor | User-enabled | Yes | Full skill and rule | Yes, after MCP connects |
-| Claude Code | Usually manual | Session hook | Host-dependent | Yes, after MCP connects |
-| Copilot CLI | No | Session hook | Partial | Yes, after MCP connects |
-| Copilot editor | No | No | Repository instructions | Only when MCP is configured |
+| Host | MCP auto-start | Grounding skill or rule |
+| --- | --- | --- |
+| Codex | Yes | Full skill |
+| Cursor | User-enabled | Full skill and rule |
+| Claude Code | Usually manual | Host-dependent |
+| Copilot CLI | No | Partial |
+| Copilot editor | No | Repository instructions |
 
+Once connected, the MCP adapter manages the CLI for each host.
 The Codex, Cursor and Claude Code guides also cover installing the optional plugin.
 
 ## Other MCP hosts

@@ -41,9 +41,6 @@ call that connects them. A test row is a place to look, with no test result
 implied. The snapshot skips files that changed since indexing. It stores no
 chat history. Use `cs find --question` directly when you know the task.
 
-The session hook records the checkout for local diagnostics. It leaves
-the map out of the conversation and skips runtime startup and indexing.
-
 - **Finding an implementation.** Try `cs find --question "Where are retry delays calculated?"`. The reply shows likely functions and the source that connects them. Put an exact location in the question, for example ``cs find --question 'Explain `src/retry.go:42` and its callers'``. The reply leads with source it can verify at the supplied location, including the matching old side of a proposed diff. These excerpts follow the normal ignore rules. If a relevant function appears as a short excerpt or a text mention, copy its `path:start-end` into `cs read`. An unindexed checkout can return live text matches. Run `codestory-cli index --core-only` to prepare the index for verified relationships.
 - **Reviewing edits.** Run `cs refs --changed` for the combined change from HEAD to disk in tracked files. If a file has both staged and unstaged edits, use `git diff --cached` to see what would go into the commit. Even before indexing, the reply can show the surrounding function and a test that mentions it. Run the test to check behavior. An index can add verified callers. Use `--file-glob` to narrow both changes and tests, or `--no-bodies` to hide source lines.
 - **Broad investigation**. Run `cs packet --question "How do retries work across this service?"` for the canonical bounded packet. This route requires full retrieval readiness and uses the repository you run it from.

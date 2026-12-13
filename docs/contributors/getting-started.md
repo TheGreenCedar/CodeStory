@@ -97,7 +97,7 @@ flowchart LR
 | `codestory-agent` | Packet planning only; depends on `codestory-contracts` alone |
 | `codestory-runtime` | Product orchestration for indexing, grounding, search, packets, and execution |
 | `codestory-cli` | Arguments, transports, rendering, process configuration, managed runtime boundary |
-| `plugins/codestory` | Host hooks, CLI provisioning, MCP routing, canonical grounding skill |
+| `plugins/codestory` | Host manifests, CLI provisioning, MCP routing, canonical grounding skill |
 | `codestory-bench` | Measurement support; no product contracts |
 
 ## Choose the verification lane first

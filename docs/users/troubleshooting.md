@@ -35,15 +35,14 @@ Trust boundaries: [Trust and readiness](trust-and-readiness.md).
 | --- | --- |
 | Codex | Confirm **TheGreenCedar -> codestory** is installed, then start a fresh host session |
 | Cursor | Confirm this repository is added as a marketplace in Customize, **codestory** is installed from it, and its MCP server is enabled, then reload Cursor; inspect `.cursor/mcp.json` only for the advanced repository-managed setup |
-| Claude Code | Confirm the plugin hook and the separately configured MCP server |
-| Copilot | Hooks or instructions do not start MCP; configure it explicitly |
+| Claude Code | Check the plugin installation and the MCP connection |
+| Copilot | Configure the MCP server explicitly |
 
 Host instructions: [Codex](codex.md), [Cursor](cursor.md),
 [Claude Code](claude-code.md), and [Copilot](copilot.md).
 
-CLI health does not prove that MCP is live inside the agent host. If the skill or
-hook loaded but no CodeStory tools exist, fix the host connection rather than
-rebuilding an index.
+If the CLI works but tools are missing in your agent, check the MCP connection
+before rebuilding the index.
 
 ## Repository map is stale
 

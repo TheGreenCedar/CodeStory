@@ -1,9 +1,7 @@
 # Claude Code
 
-The Claude Code plugin supplies a session hook and the CodeStory grounding
-contract. Configure MCP separately unless your plugin setup already wires the
-shipped adapter. The hook records local session diagnostics. The agent can
-request source through MCP or the CLI.
+The Claude Code plugin includes the grounding skill. Configure MCP separately
+if the plugin has not connected the server. Agents can also use the CLI.
 
 ## Set up shell lookups
 
@@ -67,9 +65,8 @@ shape for Claude and Codex clients that still require it.
 ## Verify the install
 
 1. `claude plugin list` shows **codestory**.
-2. A fresh session loads the session hook.
-3. The CodeStory MCP server is connected.
-4. A normal repository question returns cited files and symbols.
+2. The CodeStory MCP server is connected in a fresh session.
+3. A normal repository question returns cited files and symbols.
 
 For example:
 
@@ -77,10 +74,8 @@ For example:
 How does the configuration loader reach the runtime, and which tests exercise that path?
 ```
 
-The first request may prepare the repository and retry. Hooks fail open when
-Node or MCP is missing, but hooks alone are not grounding evidence. Without MCP,
-the agent must use ordinary source inspection and report that CodeStory was
-unavailable.
+The first request may prepare the repository and retry. If MCP is unavailable,
+use the CLI or inspect the source directly.
 
 Shared first-use behavior: [User guide](README.md#first-use).
 
@@ -88,8 +83,7 @@ Shared first-use behavior: [User guide](README.md#first-use).
 
 | Symptom | Action |
 | --- | --- |
-| Session diagnostics are missing | Confirm `node` is on `PATH` and `CLAUDE_PLUGIN_ROOT` resolves to the plugin directory |
-| No CodeStory tools | Add or repair the MCP configuration; the hook does not start MCP by itself |
+| No CodeStory tools | Check that `node` is on `PATH` and the MCP server is configured |
 | First tool is preparing | Retry the same tool after its returned delay |
 | Installed changes do not appear | Reinstall the cached plugin and start a fresh session |
 
@@ -98,6 +92,6 @@ problems.
 
 ## Differences from Codex
 
-Claude Code provides the session hook, but MCP setup is normally manual and
-skill exposure depends on the host. Once MCP is connected, repository
-preparation and the per-user retrieval server behave the same as in Codex.
+Claude Code may require manual MCP setup. Skill availability depends on the host.
+Once connected, Claude Code and Codex use the same repository preparation
+and per-user retrieval server.

@@ -5,8 +5,6 @@ const { createHash } = require('crypto');
 
 const pluginRoot = path.dirname(__dirname);
 const cursorDogfoodMarker = 'CODESTORY_CURSOR_DOGFOOD';
-const STATE_FILE = '.codestory-active';
-const THREAD_STATE_PREFIX = '.codestory-active-thread-';
 const DIRTY_MARKER_SCHEMA_VERSION = 1;
 const DIRTY_MARKER_SAMPLE_LIMIT = 20;
 
@@ -83,19 +81,6 @@ function pluginDataDir() {
     || inferredCursorPluginDataDir();
 }
 
-function stateFilePath() {
-  const stateDir = pluginDataDir();
-  return stateDir ? path.join(stateDir, STATE_FILE) : null;
-}
-
-function threadStateFilePath(threadId) {
-  const stateDir = pluginDataDir();
-  const normalized = String(threadId || '').trim();
-  if (!stateDir || !normalized) return null;
-  const key = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
-  return path.join(stateDir, `${THREAD_STATE_PREFIX}${key}.json`);
-}
-
 function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -118,23 +103,6 @@ function dirtyMarkerPathForProject(projectRoot, dataDir = pluginDataDir()) {
   const normalizedRoot = normalizeProjectRoot(projectRoot);
   const key = createHash('sha256').update(normalizedRoot).digest('hex').slice(0, 32);
   return path.join(dataDir, 'dirty-markers', `${key}.json`);
-}
-
-function rememberActiveState(state) {
-  const file = stateFilePath();
-  if (!file) return;
-
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const nextState = { ...state, updatedAt: new Date().toISOString() };
-    fs.writeFileSync(file, JSON.stringify(nextState));
-    const threadFile = threadStateFilePath(nextState.codexThreadId);
-    if (threadFile) {
-      fs.writeFileSync(threadFile, JSON.stringify(nextState));
-    }
-  } catch (e) {
-    // Best effort only. Hook state must not block the host session.
-  }
 }
 
 function writeDirtyMarker(projectRoot, options = {}) {
@@ -184,6 +152,5 @@ module.exports = {
   inferredCodexPluginDataDir,
   inferredCursorPluginDataDir,
   pluginDataDir,
-  rememberActiveState,
   writeDirtyMarker,
 };

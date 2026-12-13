@@ -11,7 +11,6 @@
   "license": "Apache-2.0",
   "keywords": ["codestory", "codex", "grounding", "mcp", "local"],
   "skills": "./skills/",
-  "hooks": "./hooks/claude-codex-hooks.json",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "CodeStory",
@@ -19,7 +18,7 @@
     "longDescription": "CodeStory gives Codex a fast local map and evidence-backed search for the repository in each request. It prepares its managed runtime automatically and keeps setup details out of normal sessions.",
     "developerName": "The Green Cedar",
     "category": "Developer Tools",
-    "capabilities": ["Interactive", "Read", "Lifecycle hooks"],
+    "capabilities": ["Interactive", "Read"],
     "websiteURL": "https://github.com/TheGreenCedar/CodeStory",
     "privacyPolicyURL": "https://github.com/TheGreenCedar/CodeStory",
     "termsOfServiceURL": "https://github.com/TheGreenCedar/CodeStory",

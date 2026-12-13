@@ -6,15 +6,15 @@ adapter selects a verified CLI. Every live tool request names its repository.
 ## Host surfaces
 
 The portable [Agent Plugins v1](https://agent-plugins.org/specification) core is
-`plugin.json`, `skills/`, and `mcp.json`. Host manifests add only the rules,
-hooks, and compatibility wiring their clients require.
+`plugin.json`, `skills/`, and `mcp.json`. Host manifests connect the same launcher
+and skill to each client.
 
 | Host | Plugin surface | User guide |
 | --- | --- | --- |
-| Codex | `.codex-plugin/plugin.json`, legacy `.mcp.json`, hooks, skill | [Codex](../../docs/users/codex.md) |
-| Cursor | Portable core plus `.cursor-plugin/plugin.json`, `mcp.cursor.json`, `rules/`, and `hooks/cursor-hooks.json` | [Cursor](../../docs/users/cursor.md) |
-| Claude Code | `.claude-plugin/plugin.json`, legacy `.mcp.json`, session hooks | [Claude Code](../../docs/users/claude-code.md) |
-| Copilot CLI | `.github/plugin/plugin.json`, session hooks | [Copilot](../../docs/users/copilot.md#copilot-cli) |
+| Codex | `.codex-plugin/plugin.json`, legacy `.mcp.json`, skill | [Codex](../../docs/users/codex.md) |
+| Cursor | Portable core plus `.cursor-plugin/plugin.json`, `mcp.cursor.json` and `rules/` | [Cursor](../../docs/users/cursor.md) |
+| Claude Code | `.claude-plugin/plugin.json`, legacy `.mcp.json` | [Claude Code](../../docs/users/claude-code.md) |
+| Copilot CLI | `.github/plugin/plugin.json`, skill | [Copilot](../../docs/users/copilot.md#copilot-cli) |
 | Copilot editor | Repository instructions | [Copilot editor](../../docs/users/copilot.md#copilot-editor) |
 
 The [user guide](../../docs/users/README.md) owns shared first-use, platform,
@@ -27,16 +27,15 @@ live on the host pages in the table above.
 - `scripts/codestory-mcp.cjs` is the stdio adapter and managed CLI launcher.
 - `scripts/cursor-mcp-resolve.cjs` locates that launcher for Cursor when the host substitutes the open project for `${PLUGIN_ROOT}`, then runs it as the Node main module.
 - `plugin.json`, `skills/`, and `mcp.json` are the portable plugin core.
-- `hooks/` records bounded lifecycle state for hosts that support hooks.
+- `hooks/` contains shared runtime helpers and an optional Git change marker.
 - `rules/codestory.mdc` is Cursor's task-specific skill pointer.
 - `skills/codestory-grounding/` defines the canonical direct-tool and evidence
   contract.
 - host manifests and rules point those pieces at Codex, Cursor, Claude Code,
   and Copilot.
 
-Session hooks record the checkout for diagnostics. They leave agent context
-empty. The agent can request a repository map with `cs find --snapshot`.
-MCP requests select the project by absolute path.
+CodeStory no longer saves the checkout path at session start. Request a map with
+`cs find --snapshot` when you need it.
 
 ## Runtime handoff
 

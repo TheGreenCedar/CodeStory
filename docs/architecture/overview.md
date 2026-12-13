@@ -33,8 +33,7 @@ compatible CodeStory clients for the current OS user connect to one stable
 private Unix-domain socket or Windows named pipe. The server owns the only query and bulk queues and the only native
 model worker. At 60 seconds with no queued, active, or leased work, the server
 closes admission and exits. The next product request spawns the exact current
-CLI automatically. Hook-written active-project files are diagnostics; they
-never route requests.
+CLI automatically. Old session files never select a repository.
 
 ## Data topology
 

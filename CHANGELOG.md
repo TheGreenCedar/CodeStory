@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The plugin no longer records your checkout path or thread ID when a session starts. Existing diagnostic files stay untouched. Request a repository map with `cs find --snapshot`.
 - Codex CLI now passes `CODESTORY_MCP_TOOL_SURFACE` to the plugin. Choose `lean` to expose only `find`, `refs` and `read`.
 - `cs refs --changed` shows staged and unstaged paths and the combined change from HEAD to disk. It flags omitted lines and can show the surrounding function and a test that mentions it before you index the project.
 - `cs find --question` can show the current implementation, a helper and matching tests together, even before indexing or right after an edit. A short name such as `balance_due` can find `invoice_balance_due` ahead of tests. For a single identified function, the call list focuses on what calls it and what it calls.
@@ -23,23 +24,9 @@ New plugin sessions open without a generic repository tour or a required skill r
 - After an edit, `cs refs --changed` connects tracked changes to functions and callers. It checks tests named after the changed file or function first and shows where they mention it. It tells you which side of the edit matches the index.
 - Use `cs read path::Symbol` for numbered source. Batch several names or locations in one `read` or `refs` request. File filters narrow searches without exposing ignored files.
 
-### Read a function without guessing its length
-
-Given a file and starting line, `cs read PATH:LINE` showed every nonblank line of the function in **600 of 600** lookups across six languages. Reading 40 lines with `sed` covered 558. On those 558 matches, CodeStory returned **42.1% fewer text tokens** (94,556 vs. 163,171). A 10-line window used fewer tokens on short functions but covered only 303 of 600.
-
-The [comparison](https://github.com/TheGreenCedar/CodeStory/pull/2654) used 60 public repository excerpts, a 7,500-byte limit and `o200k_base` to count reply text. It excludes indexing, startup and model work. Adding a repository map to every read would cut the saving to 5.0%. The map is available on demand.
-
-Starting from a description alone, CodeStory placed the target function in the top five on 374 of 600 lookups, compared with 359 for keyword search. CodeStory showed every nonblank line of the function in 360 cases.
-
-Codex completed four engineering tasks both with and without an earlier build of CodeStory. With CodeStory installed, it used 700,949 tokens including cached input, up 11.7% from 627,525. On a separate edit after a refactor, it used 1.3% fewer. These trials are too small to predict savings on other projects.
-
 ### Upgrading from 0.17.7
 
 Full search can take over from an idle 0.17.7 embedding server during an upgrade. Active work keeps its server. For rollback, [save the entire cache](https://github.com/TheGreenCedar/CodeStory/blob/main/docs/users/upgrading.md#cache-upgrade-and-rollback) before upgrading.
-
-On 49 Python and Rust functions with decorators or attributes, `cs read` returned all 49 complete with their annotations. The 0.17.7 `snippet --function-body` command returned 48. Across the 48 both got right, the new replies contained **59.5% fewer bytes** (39,946 vs. 98,587). Every reply in that comparison was shorter.
-
-Both commands received the file and function name in 17 public repository excerpts on Apple Silicon. They include different surrounding context. A purpose-built `awk` script returned all 49 in 35,892 bytes, compared with 40,138 for CodeStory. The upgrade figure measures command output only.
 
 ### Search and navigation
 

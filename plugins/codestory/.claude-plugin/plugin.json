@@ -5,6 +5,5 @@
   "author": {
     "name": "The Green Cedar",
     "url": "https://github.com/TheGreenCedar"
-  },
-  "hooks": "./hooks/claude-codex-hooks.json"
+  }
 }

@@ -2503,13 +2503,9 @@ test("plugin metadata maps skill and direct stdio server", async () => {
 
   assert.equal(manifest.name, "codestory");
   assert.equal(manifest.skills, "./skills/");
-  assert.equal(manifest.hooks, "./hooks/claude-codex-hooks.json");
   assert.equal(manifest.mcpServers, "./.mcp.json");
   assert.equal(manifest.interface.capabilities.includes("Read"), true);
-  assert.equal(
-    manifest.interface.capabilities.includes(["Lifecycle", "hooks"].join(" ")),
-    true,
-  );
+  assert.ok(!manifest.interface.capabilities.includes("Lifecycle hooks"));
   assert.match(agentMetadata, /dependencies:\s*\r?\n\s+tools:/u);
   assert.match(agentMetadata, /type: "mcp"/u);
   assert.match(agentMetadata, /value: "codestory"/u);
@@ -2529,7 +2525,6 @@ test("plugin metadata maps skill and direct stdio server", async () => {
 
 test("agent-facing guidance keeps embedding lifecycle internal", async () => {
   const guidanceFiles = [
-    join(pluginRoot, "hooks", "codestory-activate.cjs"),
     join(pluginRoot, "skills", "codestory-grounding", "SKILL.md"),
     join(pluginRoot, "skills", "codestory-grounding", "agents", "openai.yaml"),
     join(pluginRoot, "skills", "codestory-grounding", "references", "status-contract.md"),
@@ -4688,497 +4683,82 @@ test("mcp launcher fails open when delegated stdio runtime exits", async () => {
   }
 });
 
-test("mcp launcher does not route from another thread's global active project state", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const version = await readPluginVersion();
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-wrong-thread-active-project-"));
-  const previousRepo = join(dataDir, "previous-repo");
-  const launcher = join(pluginRoot, "scripts", "codestory-mcp.cjs");
-  const cliScript = join(dataDir, "recording-codestory-cli.cjs");
-  const cliPath = join(
-    dataDir,
-    process.platform === "win32" ? "recording-codestory-cli.exe" : "recording-codestory-cli",
-  );
-  const logFile = join(dataDir, "calls.jsonl");
-  const marker = join(dataDir, "serve-called.txt");
-  const input = JSON.stringify({
-    jsonrpc: "2.0",
-    id: "status",
-    method: "resources/read",
-    params: { uri: statusUri },
-  }) + "\n";
-
-  try {
+// An upgrade may leave these files on disk. Neither scope can select a project.
+for (const scenario of [
+  { name: "another thread", stored: "previous", ageMs: 1000 },
+  { name: "conflicting thread and global files", stored: "previous", threadFile: true },
+  { name: "no current thread", stored: "previous", current: "" },
+  { name: "a global file without a thread" },
+  { name: "the current thread before launch", stored: "current", ageMs: 10000 },
+  { name: "a stale session start", current: "", stale: true },
+]) {
+  test(`mcp launcher ignores legacy state for ${scenario.name}`, async (t) => {
+    const dataDir = await mkdtemp(join(tmpdir(), "codestory-legacy-state-"));
+    t.after(() => rm(dataDir, { recursive: true, force: true }));
+    const log = join(dataDir, "calls.jsonl");
+    const currentThread = scenario.current ?? "current";
+    const previousRepo = join(dataDir, "previous-repo");
     await mkdir(previousRepo);
-    await writeFile(
-      join(dataDir, ".codestory-active"),
-      JSON.stringify({
-        event: "UserPromptSubmit",
-        cwd: previousRepo,
-        codexThreadId: "previous-thread",
-        updatedAt: new Date(Date.now() - 1000).toISOString(),
-      }),
-      "utf8",
-    );
-    await writeFile(
-      cliScript,
-      [
-        "const fs = require('node:fs');",
-        "const args = process.argv.slice(2);",
-        "fs.appendFileSync(process.env.TEST_LOG, JSON.stringify({ args, cwd: process.cwd(), projectRoot: process.env.CODESTORY_PLUGIN_PROJECT_ROOT || '' }) + '\\n');",
-        "if (args[0] === '--version') { console.log('codestory-cli ' + process.env.TEST_CODESTORY_VERSION); process.exit(0); }",
-        "if (args[0] === 'ready' || args[0] === 'serve') { fs.writeFileSync(process.env.TEST_OUT, args[0]); process.exit(0); }",
-        "process.exit(2);",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    if (process.platform === "win32") {
-      await writeWindowsCliShim(cliPath, await readFile(cliScript, "utf8"));
-    } else {
-      await writeFile(cliPath, `#!/bin/sh\n${JSON.stringify(process.execPath)} ${JSON.stringify(cliScript)} "$@"\n`, "utf8");
-      await chmod(cliPath, 0o755);
+    const currentRepo = await realpath(repoRoot);
+    const active = {
+      event: scenario.stale ? "SessionStart" : "UserPromptSubmit",
+      cwd: scenario.stale || scenario.stored === currentThread ? currentRepo : previousRepo,
+      codexThreadId: scenario.stored,
+      updatedAt: scenario.stale
+        ? "2000-01-01T00:00:00.000Z"
+        : new Date(Date.now() - (scenario.ageMs ?? 0)).toISOString(),
+    };
+    const files = [[join(dataDir, ".codestory-active"), JSON.stringify(active)]];
+    if (scenario.threadFile) {
+      files.push([
+        threadActiveStatePath(dataDir, currentThread),
+        JSON.stringify({ ...active, cwd: currentRepo, codexThreadId: currentThread }),
+      ]);
     }
+    for (const [file, text] of files) await writeFile(file, text);
 
+    const cli = await writeNodeCli(dataDir, String.raw`
+      const args = process.argv.slice(2);
+      require("node:fs").appendFileSync(process.env.TEST_LOG, JSON.stringify({
+        args,
+        cwd: process.cwd(),
+        projectRoot: process.env.CODESTORY_PLUGIN_PROJECT_ROOT || "",
+        projectRootSource: process.env.CODESTORY_PLUGIN_PROJECT_ROOT_SOURCE || "",
+        activeStatePath: process.env.CODESTORY_PLUGIN_ACTIVE_STATE_PATH || "",
+      }) + "\n");
+      if (args[0] === "--version") console.log("codestory-cli " + process.env.TEST_CODESTORY_VERSION);
+      else if (args[0] !== "serve") process.exit(2);
+    `);
+    const launcher = join(pluginRoot, "scripts", "codestory-mcp.cjs");
     const result = spawnSync(process.execPath, [launcher], {
       cwd: pluginRoot,
       env: {
         ...process.env,
-        CODESTORY_CLI: cliPath,
-        CODESTORY_PLUGIN_ACTIVE_PROJECT_TTL_MS: "600000",
-        CODEX_THREAD_ID: "current-thread",
-        PLUGIN_DATA: dataDir,
-        TEST_CODESTORY_VERSION: version,
-        TEST_LOG: logFile,
-        TEST_OUT: marker,
-      },
-      input,
-      encoding: "utf8",
-      timeout: 5000,
-    });
-
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(await readFile(marker, "utf8"), "serve");
-    const calls = (await readFile(logFile, "utf8")).trim().split(/\r?\n/u).map((line) => JSON.parse(line));
-    assert.deepEqual(calls.map((call) => call.args[0]), ["--version", "serve"]);
-    const serve = calls.find((call) => call.args[0] === "serve");
-    assert.deepEqual(serve.args, ["serve", "--stdio", "--multi-project", "--refresh", "none"]);
-    assert.equal(serve.projectRoot, "");
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-  }
-});
-
-test("mcp launcher ignores thread-scoped and global project state", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const version = await readPluginVersion();
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-thread-active-project-"));
-  const currentRepo = join(dataDir, "current-repo");
-  const previousRepo = join(dataDir, "previous-repo");
-  const launcher = join(pluginRoot, "scripts", "codestory-mcp.cjs");
-  const cliScript = join(dataDir, "recording-codestory-cli.cjs");
-  const cliPath = join(
-    dataDir,
-    process.platform === "win32" ? "recording-codestory-cli.exe" : "recording-codestory-cli",
-  );
-  const logFile = join(dataDir, "calls.jsonl");
-  const marker = join(dataDir, "serve-called.txt");
-  const currentThread = "current-thread";
-
-  try {
-    await mkdir(currentRepo);
-    await mkdir(previousRepo);
-    await writeFile(
-      join(dataDir, ".codestory-active"),
-      JSON.stringify({
-        event: "UserPromptSubmit",
-        cwd: previousRepo,
-        codexThreadId: "previous-thread",
-        updatedAt: new Date().toISOString(),
-      }),
-      "utf8",
-    );
-    await writeFile(
-      threadActiveStatePath(dataDir, currentThread),
-      JSON.stringify({
-        event: "UserPromptSubmit",
-        cwd: currentRepo,
-        codexThreadId: currentThread,
-        updatedAt: new Date().toISOString(),
-      }),
-      "utf8",
-    );
-    await writeFile(
-      cliScript,
-      [
-        "const fs = require('node:fs');",
-        "const args = process.argv.slice(2);",
-        "fs.appendFileSync(process.env.TEST_LOG, JSON.stringify({",
-        "  args,",
-        "  cwd: process.cwd(),",
-        "  projectRoot: process.env.CODESTORY_PLUGIN_PROJECT_ROOT || '',",
-        "  projectRootSource: process.env.CODESTORY_PLUGIN_PROJECT_ROOT_SOURCE || '',",
-        "  activeStatePath: process.env.CODESTORY_PLUGIN_ACTIVE_STATE_PATH || ''",
-        "}) + '\\n');",
-        "if (args[0] === '--version') { console.log('codestory-cli ' + process.env.TEST_CODESTORY_VERSION); process.exit(0); }",
-        "if (args[0] === 'serve') { fs.writeFileSync(process.env.TEST_OUT, 'serve-called'); process.exit(0); }",
-        "process.exit(2);",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    if (process.platform === "win32") {
-      await writeWindowsCliShim(cliPath, await readFile(cliScript, "utf8"));
-    } else {
-      await writeFile(cliPath, `#!/bin/sh\n${JSON.stringify(process.execPath)} ${JSON.stringify(cliScript)} "$@"\n`, "utf8");
-      await chmod(cliPath, 0o755);
-    }
-
-    const result = spawnSync(process.execPath, [launcher], {
-      cwd: pluginRoot,
-      env: {
-        ...process.env,
-        CODESTORY_CLI: cliPath,
+        CODESTORY_CLI: cli,
         CODESTORY_PLUGIN_ACTIVE_PROJECT_TTL_MS: "600000",
         CODEX_THREAD_ID: currentThread,
         PLUGIN_DATA: dataDir,
-        TEST_CODESTORY_VERSION: version,
-        TEST_LOG: logFile,
-        TEST_OUT: marker,
+        TEST_CODESTORY_VERSION: await readPluginVersion(),
+        TEST_LOG: log,
       },
-      input: launcherHandoffInput(),
+      input: scenario.threadFile ? launcherHandoffInput() : JSON.stringify({
+        jsonrpc: "2.0", id: "status", method: "resources/read", params: { uri: statusUri },
+      }) + "\n",
       encoding: "utf8",
       timeout: 5000,
     });
-
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(await readFile(marker, "utf8"), "serve-called");
-    const calls = (await readFile(logFile, "utf8")).trim().split(/\r?\n/u).map((line) => JSON.parse(line));
-    const serve = calls.find((call) => call.args[0] === "serve");
-    assert.ok(serve, "expected serve call");
+    const calls = (await readFile(log, "utf8")).trim().split(/\r?\n/u).map((line) => JSON.parse(line));
+    assert.deepEqual(calls.map((call) => call.args[0]), ["--version", "serve"]);
+    const serve = calls[1];
     assert.deepEqual(serve.args, ["serve", "--stdio", "--multi-project", "--refresh", "none"]);
     assert.match(serve.cwd, /runtime-cwd/u);
     assert.equal(serve.projectRoot, "");
     assert.equal(serve.projectRootSource, "");
     assert.equal(serve.activeStatePath, "");
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-  }
-});
-
-test("mcp launcher ignores fresh global active project state when current thread is unavailable", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const version = await readPluginVersion();
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-missing-thread-active-project-"));
-  const previousRepo = join(dataDir, "previous-repo");
-  const launcher = join(pluginRoot, "scripts", "codestory-mcp.cjs");
-  const cliScript = join(dataDir, "recording-codestory-cli.cjs");
-  const cliPath = join(
-    dataDir,
-    process.platform === "win32" ? "recording-codestory-cli.exe" : "recording-codestory-cli",
-  );
-  const logFile = join(dataDir, "calls.jsonl");
-  const marker = join(dataDir, "serve-called.txt");
-  const input = JSON.stringify({
-    jsonrpc: "2.0",
-    id: "status",
-    method: "resources/read",
-    params: { uri: statusUri },
-  }) + "\n";
-
-  try {
-    await mkdir(previousRepo);
-    await writeFile(
-      join(dataDir, ".codestory-active"),
-      JSON.stringify({
-        event: "UserPromptSubmit",
-        cwd: previousRepo,
-        codexThreadId: "previous-thread",
-        updatedAt: new Date().toISOString(),
-      }),
-      "utf8",
-    );
-    await writeFile(
-      cliScript,
-      [
-        "const fs = require('node:fs');",
-        "const args = process.argv.slice(2);",
-        "fs.appendFileSync(process.env.TEST_LOG, JSON.stringify({ args, cwd: process.cwd(), projectRoot: process.env.CODESTORY_PLUGIN_PROJECT_ROOT || '' }) + '\\n');",
-        "if (args[0] === '--version') { console.log('codestory-cli ' + process.env.TEST_CODESTORY_VERSION); process.exit(0); }",
-        "if (args[0] === 'ready' || args[0] === 'serve') { fs.writeFileSync(process.env.TEST_OUT, args[0]); process.exit(0); }",
-        "process.exit(2);",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    if (process.platform === "win32") {
-      await writeWindowsCliShim(cliPath, await readFile(cliScript, "utf8"));
-    } else {
-      await writeFile(cliPath, `#!/bin/sh\n${JSON.stringify(process.execPath)} ${JSON.stringify(cliScript)} "$@"\n`, "utf8");
-      await chmod(cliPath, 0o755);
-    }
-
-    const result = spawnSync(process.execPath, [launcher], {
-      cwd: pluginRoot,
-      env: {
-        ...process.env,
-        CODESTORY_CLI: cliPath,
-        CODESTORY_PLUGIN_ACTIVE_PROJECT_TTL_MS: "600000",
-        CODEX_THREAD_ID: "",
-        PLUGIN_DATA: dataDir,
-        TEST_CODESTORY_VERSION: version,
-        TEST_LOG: logFile,
-        TEST_OUT: marker,
-      },
-      input,
-      encoding: "utf8",
-      timeout: 5000,
-    });
-
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(await readFile(marker, "utf8"), "serve");
-    const calls = (await readFile(logFile, "utf8")).trim().split(/\r?\n/u).map((line) => JSON.parse(line));
-    assert.deepEqual(calls.map((call) => call.args[0]), ["--version", "serve"]);
-    const serve = calls.find((call) => call.args[0] === "serve");
-    assert.ok(serve, "expected serve call");
-    assert.deepEqual(serve.args, ["serve", "--stdio", "--multi-project", "--refresh", "none"]);
-    assert.match(serve.cwd, /runtime-cwd/u);
-    assert.equal(serve.projectRoot, "");
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-  }
-});
-
-test("mcp launcher ignores unscoped global active project state", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const version = await readPluginVersion();
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-threaded-global-active-project-"));
-  const previousRepo = join(dataDir, "previous-repo");
-  const launcher = join(pluginRoot, "scripts", "codestory-mcp.cjs");
-  const cliScript = join(dataDir, "recording-codestory-cli.cjs");
-  const cliPath = join(
-    dataDir,
-    process.platform === "win32" ? "recording-codestory-cli.exe" : "recording-codestory-cli",
-  );
-  const logFile = join(dataDir, "calls.jsonl");
-  const marker = join(dataDir, "serve-called.txt");
-  const input = JSON.stringify({
-    jsonrpc: "2.0",
-    id: "status",
-    method: "resources/read",
-    params: { uri: statusUri },
-  }) + "\n";
-
-  try {
-    await mkdir(previousRepo);
-    await writeFile(
-      join(dataDir, ".codestory-active"),
-      JSON.stringify({
-        event: "UserPromptSubmit",
-        cwd: previousRepo,
-        updatedAt: new Date().toISOString(),
-      }),
-      "utf8",
-    );
-    await writeFile(
-      cliScript,
-      [
-        "const fs = require('node:fs');",
-        "const args = process.argv.slice(2);",
-        "fs.appendFileSync(process.env.TEST_LOG, JSON.stringify({ args, cwd: process.cwd(), projectRoot: process.env.CODESTORY_PLUGIN_PROJECT_ROOT || '' }) + '\\n');",
-        "if (args[0] === '--version') { console.log('codestory-cli ' + process.env.TEST_CODESTORY_VERSION); process.exit(0); }",
-        "if (args[0] === 'ready' || args[0] === 'serve') { fs.writeFileSync(process.env.TEST_OUT, args[0]); process.exit(0); }",
-        "process.exit(2);",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    if (process.platform === "win32") {
-      await writeWindowsCliShim(cliPath, await readFile(cliScript, "utf8"));
-    } else {
-      await writeFile(cliPath, `#!/bin/sh\n${JSON.stringify(process.execPath)} ${JSON.stringify(cliScript)} "$@"\n`, "utf8");
-      await chmod(cliPath, 0o755);
-    }
-
-    const result = spawnSync(process.execPath, [launcher], {
-      cwd: pluginRoot,
-      env: {
-        ...process.env,
-        CODESTORY_CLI: cliPath,
-        CODESTORY_PLUGIN_ACTIVE_PROJECT_TTL_MS: "600000",
-        CODEX_THREAD_ID: "current-thread",
-        PLUGIN_DATA: dataDir,
-        TEST_CODESTORY_VERSION: version,
-        TEST_LOG: logFile,
-        TEST_OUT: marker,
-      },
-      input,
-      encoding: "utf8",
-      timeout: 5000,
-    });
-
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(await readFile(marker, "utf8"), "serve");
-    const calls = (await readFile(logFile, "utf8")).trim().split(/\r?\n/u).map((line) => JSON.parse(line));
-    assert.deepEqual(calls.map((call) => call.args[0]), ["--version", "serve"]);
-    assert.deepEqual(
-      calls.find((call) => call.args[0] === "serve").args,
-      ["serve", "--stdio", "--multi-project", "--refresh", "none"],
-    );
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-  }
-});
-
-test("mcp launcher uses fresh active project state from before launcher start", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const version = await readPluginVersion();
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-prelaunch-active-project-"));
-  const launcher = join(pluginRoot, "scripts", "codestory-mcp.cjs");
-  const cliScript = join(dataDir, "recording-codestory-cli.cjs");
-  const cliPath = join(
-    dataDir,
-    process.platform === "win32" ? "recording-codestory-cli.exe" : "recording-codestory-cli",
-  );
-  const logFile = join(dataDir, "calls.jsonl");
-  const marker = join(dataDir, "serve-called.txt");
-  const input = JSON.stringify({
-    jsonrpc: "2.0",
-    id: "status",
-    method: "resources/read",
-    params: { uri: statusUri },
-  }) + "\n";
-
-  try {
-    await writeFile(
-      join(dataDir, ".codestory-active"),
-      JSON.stringify({
-        event: "UserPromptSubmit",
-        cwd: await realpath(repoRoot),
-        codexThreadId: "current-thread",
-        updatedAt: new Date(Date.now() - 10000).toISOString(),
-      }),
-      "utf8",
-    );
-    await writeFile(
-      cliScript,
-      [
-        "const fs = require('node:fs');",
-        "const args = process.argv.slice(2);",
-        "fs.appendFileSync(process.env.TEST_LOG, JSON.stringify({ args, cwd: process.cwd() }) + '\\n');",
-        "if (args[0] === '--version') { console.log('codestory-cli ' + process.env.TEST_CODESTORY_VERSION); process.exit(0); }",
-        "if (args[0] === 'ready' || args[0] === 'serve') { fs.writeFileSync(process.env.TEST_OUT, args[0]); process.exit(0); }",
-        "process.exit(2);",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    if (process.platform === "win32") {
-      await writeWindowsCliShim(cliPath, await readFile(cliScript, "utf8"));
-    } else {
-      await writeFile(cliPath, `#!/bin/sh\n${JSON.stringify(process.execPath)} ${JSON.stringify(cliScript)} "$@"\n`, "utf8");
-      await chmod(cliPath, 0o755);
-    }
-
-    const result = spawnSync(process.execPath, [launcher], {
-      cwd: pluginRoot,
-      env: {
-        ...process.env,
-        CODESTORY_CLI: cliPath,
-        CODESTORY_PLUGIN_ACTIVE_PROJECT_TTL_MS: "600000",
-        CODEX_THREAD_ID: "current-thread",
-        PLUGIN_DATA: dataDir,
-        TEST_CODESTORY_VERSION: version,
-        TEST_LOG: logFile,
-        TEST_OUT: marker,
-      },
-      input,
-      encoding: "utf8",
-      timeout: 5000,
-    });
-
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(await readFile(marker, "utf8"), "serve");
-    const calls = (await readFile(logFile, "utf8")).trim().split(/\r?\n/u).map((line) => JSON.parse(line));
-    assert.deepEqual(calls.map((call) => call.args[0]), ["--version", "serve"]);
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-  }
-});
-
-test("mcp launcher ignores stale active project state from plugin root", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const version = await readPluginVersion();
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-stale-active-project-"));
-  const launcher = join(pluginRoot, "scripts", "codestory-mcp.cjs");
-  const cliScript = join(dataDir, "recording-codestory-cli.cjs");
-  const cliPath = join(
-    dataDir,
-    process.platform === "win32" ? "recording-codestory-cli.exe" : "recording-codestory-cli",
-  );
-  const logFile = join(dataDir, "calls.jsonl");
-  const marker = join(dataDir, "serve-called.txt");
-  const input = JSON.stringify({
-    jsonrpc: "2.0",
-    id: "status",
-    method: "resources/read",
-    params: { uri: statusUri },
-  }) + "\n";
-
-  try {
-    await writeFile(
-      join(dataDir, ".codestory-active"),
-      JSON.stringify({ event: "SessionStart", cwd: await realpath(repoRoot), updatedAt: "2000-01-01T00:00:00.000Z" }),
-      "utf8",
-    );
-    await writeFile(
-      cliScript,
-      [
-        "const fs = require('node:fs');",
-        "const args = process.argv.slice(2);",
-        "fs.appendFileSync(process.env.TEST_LOG, JSON.stringify({ args, cwd: process.cwd() }) + '\\n');",
-        "if (args[0] === '--version') { console.log('codestory-cli ' + process.env.TEST_CODESTORY_VERSION); process.exit(0); }",
-        "if (args[0] === 'ready' || args[0] === 'serve') { fs.writeFileSync(process.env.TEST_OUT, args[0]); process.exit(0); }",
-        "process.exit(2);",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    if (process.platform === "win32") {
-      await writeWindowsCliShim(cliPath, await readFile(cliScript, "utf8"));
-    } else {
-      await writeFile(cliPath, `#!/bin/sh\n${JSON.stringify(process.execPath)} ${JSON.stringify(cliScript)} "$@"\n`, "utf8");
-      await chmod(cliPath, 0o755);
-    }
-
-    const result = spawnSync(process.execPath, [launcher], {
-      cwd: pluginRoot,
-      env: {
-        ...process.env,
-        CODESTORY_CLI: cliPath,
-        CODEX_THREAD_ID: "",
-        PLUGIN_DATA: dataDir,
-        TEST_CODESTORY_VERSION: version,
-        TEST_LOG: logFile,
-        TEST_OUT: marker,
-      },
-      input,
-      encoding: "utf8",
-      timeout: 5000,
-    });
-
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(await readFile(marker, "utf8"), "serve");
-    const calls = (await readFile(logFile, "utf8")).trim().split(/\r?\n/u).map((line) => JSON.parse(line));
-    assert.deepEqual(calls.map((call) => call.args[0]), ["--version", "serve"]);
-    assert.deepEqual(
-      calls.find((call) => call.args[0] === "serve").args,
-      ["serve", "--stdio", "--multi-project", "--refresh", "none"],
-    );
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-  }
-});
+    for (const [file, text] of files) assert.equal(await readFile(file, "utf8"), text);
+  });
+}
 
 test("projectless mcp hands off to stdio without active project state", async () => {
   const version = await readPluginVersion();
@@ -7857,78 +7437,6 @@ test("managed cli staging rename refuses a reappeared publish target before a re
   assert.equal(calls, 1);
 });
 
-test("startup hook records active project without runtime bootstrap", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-hook-minimal-"));
-  const hookPath = join(pluginRoot, "hooks", "codestory-activate.cjs");
-
-  try {
-    // A nonexistent CODESTORY_CLI cannot distinguish "hook never invoked the
-    // CLI" from "invocation failed to spawn". Install a callable sentinel that
-    // records every invocation, prove it reachable with a direct call, then
-    // require the hook run to leave no record.
-    const sentinelCli = join(
-      dataDir,
-      process.platform === "win32" ? "codestory-cli.exe" : "codestory-cli",
-    );
-    const sentinelMarker = join(dataDir, "cli-invocations.txt");
-    const sentinelScript =
-      "require('node:fs').appendFileSync(process.env.CODESTORY_TEST_HOOK_SENTINEL,'invoked\\n');" +
-      "console.log('codestory-cli sentinel')";
-    if (process.platform === "win32") {
-      await writeWindowsCliShim(sentinelCli, sentinelScript);
-    } else {
-      await writeFile(
-        sentinelCli,
-        `#!/bin/sh\n${JSON.stringify(process.execPath)} -e ${JSON.stringify(sentinelScript)} -- "$@"\n`,
-        "utf8",
-      );
-      await chmod(sentinelCli, 0o755);
-    }
-    const control = spawnSync(sentinelCli, ["--version"], {
-      env: { ...process.env, CODESTORY_TEST_HOOK_SENTINEL: sentinelMarker },
-      encoding: "utf8",
-    });
-    assert.equal(control.status, 0, control.stderr);
-    assert.equal(await readFile(sentinelMarker, "utf8"), "invoked\n");
-    await rm(sentinelMarker);
-
-    const result = spawnSync(process.execPath, [hookPath], {
-      env: {
-        ...process.env,
-        CODESTORY_CLI: sentinelCli,
-        CODESTORY_TEST_HOOK_SENTINEL: sentinelMarker,
-        CODEX_THREAD_ID: "hook-thread-id",
-        COPILOT_PLUGIN_DATA: "",
-        PLUGIN_DATA: dataDir,
-      },
-      input: JSON.stringify({
-        hook_event_name: "SessionStart",
-        source: "startup",
-        cwd: repoRoot,
-      }),
-      encoding: "utf8",
-    });
-
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(
-      fs.existsSync(sentinelMarker),
-      false,
-      "startup hook must not invoke an unverified override",
-    );
-    const output = JSON.parse(result.stdout);
-    assert.deepEqual(output, {});
-
-    const state = JSON.parse(await readFile(join(dataDir, ".codestory-active"), "utf8"));
-    const threadState = JSON.parse(await readFile(threadActiveStatePath(dataDir, "hook-thread-id"), "utf8"));
-    assert.equal(state.cwd, repoRoot);
-    assert.equal(state.codexThreadId, "hook-thread-id");
-    assert.equal(threadState.cwd, repoRoot);
-    assert.equal(threadState.codexThreadId, "hook-thread-id");
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-  }
-});
-
 test("release asset downloader retries a transient failure", async () => {
   const { EventEmitter } = await import("node:events");
   const { PassThrough } = await import("node:stream");
@@ -9124,111 +8632,13 @@ test("mcp launcher keeps managed provision failures primary", async () => {
   }
 });
 
-test("session-start hooks are thin and host manifests point at them", async () => {
-  const hookConfig = JSON.parse(
-    await readFile(join(pluginRoot, "hooks", "claude-codex-hooks.json"), "utf8"),
-  );
-  const copilotHookConfig = JSON.parse(
-    await readFile(join(pluginRoot, "hooks", "copilot-hooks.json"), "utf8"),
-  );
-  const cursorHookConfig = JSON.parse(
-    await readFile(join(pluginRoot, "hooks", "cursor-hooks.json"), "utf8"),
-  );
-  const hostManifest = join(pluginRoot, ".claude-plugin", "plugin.json");
-  const hookCommands = Object.values(hookConfig.hooks)
-    .flat()
-    .flatMap((entry) => entry.hooks);
-  const hookScript = /hooks[\\/]([\w.-]+\.(?:js|mjs|cjs|ps1|sh))/u;
-
-  assert.equal(copilotHookConfig.hooks.sessionStart.length, 1);
-  assert.equal(cursorHookConfig.version, 1);
-  assert.equal(cursorHookConfig.hooks.sessionStart.length, 1);
-  assert.match(cursorHookConfig.hooks.sessionStart[0].command, /codestory-activate\.cjs/u);
-  assert.match(cursorHookConfig.hooks.sessionStart[0].command, /\$\{CURSOR_PLUGIN_ROOT\}/u);
-  assert.doesNotMatch(cursorHookConfig.hooks.sessionStart[0].command, /\$\{PLUGIN_ROOT\}/u);
-  assert.equal(Object.hasOwn(hookConfig.hooks, "UserPromptSubmit"), false);
-
-  for (const hook of hookCommands) {
-    assert.match(hook.command, /codestory-activate\.cjs/u);
-    assert.match(hook.commandWindows, /codestory-activate\.cjs/u);
-    assert.equal(
-      Object.hasOwn(hook, "args"),
-      false,
-      "shell-guarded hooks should not rely on args-only launch",
-    );
-    const match = `${hook.command}\n${hook.commandWindows}`.match(hookScript);
-    assert.ok(match, `cannot find hook script in command: ${hook.command}`);
-    await access(join(pluginRoot, "hooks", match[1]));
+test("opening a session registers no checkout recorder or prompt hook", async () => {
+  for (const dir of [".codex-plugin", ".claude-plugin", ".cursor-plugin", ".github/plugin"]) {
+    const manifest = JSON.parse(await readFile(join(pluginRoot, dir, "plugin.json"), "utf8"));
+    assert.equal(Object.hasOwn(manifest, "hooks"), false, dir);
   }
-
-  const manifest = JSON.parse(await readFile(hostManifest, "utf8"));
-  assert.equal(manifest.hooks, "./hooks/claude-codex-hooks.json");
-  const cursorManifest = JSON.parse(
-    await readFile(join(pluginRoot, ".cursor-plugin", "plugin.json"), "utf8"),
-  );
-  assert.equal(cursorManifest.hooks, "./hooks/cursor-hooks.json");
-});
-
-test("hook records Codex thread id in active project state", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-hook-thread-state-"));
-  const hookPath = join(pluginRoot, "hooks", "codestory-activate.cjs");
-
-  try {
-    await writeFile(join(dataDir, ".codestory-active"), JSON.stringify({
-      cwd: "previous", hook: { instructions_emitted: { previous: "private data" } },
-    }));
-    const result = spawnSync(process.execPath, [hookPath], {
-      env: {
-        ...process.env,
-        CODEX_THREAD_ID: "hook-thread-id",
-        COPILOT_PLUGIN_DATA: "",
-        PLUGIN_DATA: dataDir,
-      },
-      input: JSON.stringify({
-        hook_event_name: "SessionStart",
-        source: "startup",
-        cwd: repoRoot,
-      }),
-      encoding: "utf8",
-    });
-
-    assert.equal(result.status, 0, result.stderr);
-    const state = JSON.parse(await readFile(join(dataDir, ".codestory-active"), "utf8"));
-    const threadState = JSON.parse(await readFile(threadActiveStatePath(dataDir, "hook-thread-id"), "utf8"));
-    assert.equal(Object.hasOwn(threadState, "hook"), false);
-    assert.deepEqual(state, threadState);
-    assert.equal(state.cwd, repoRoot);
-    assert.equal(state.codexThreadId, "hook-thread-id");
-    assert.equal(threadState.cwd, repoRoot);
-    assert.equal(threadState.codexThreadId, "hook-thread-id");
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-  }
-});
-
-test("hook manifest timeouts stay bounded for lightweight activation", async () => {
-  const hookConfig = JSON.parse(
-    await readFile(join(pluginRoot, "hooks", "claude-codex-hooks.json"), "utf8"),
-  );
-  const copilotHookConfig = JSON.parse(
-    await readFile(join(pluginRoot, "hooks", "copilot-hooks.json"), "utf8"),
-  );
-  const cursorHookConfig = JSON.parse(
-    await readFile(join(pluginRoot, "hooks", "cursor-hooks.json"), "utf8"),
-  );
-  const claudeTimeouts = Object.values(hookConfig.hooks)
-    .flat()
-    .flatMap((entry) => entry.hooks)
-    .map((hook) => hook.timeout);
-  const copilotTimeouts = copilotHookConfig.hooks.sessionStart.map((hook) => hook.timeoutSec);
-  const cursorTimeouts = cursorHookConfig.hooks.sessionStart.map((hook) => hook.timeout);
-
-  for (const timeoutSec of [...claudeTimeouts, ...copilotTimeouts, ...cursorTimeouts]) {
-    assert.equal(typeof timeoutSec, "number");
-    assert.ok(timeoutSec >= 5, `hook timeout ${timeoutSec}s is too short for node startup`);
-    assert.ok(timeoutSec <= 300, `hook timeout ${timeoutSec}s must stay bounded`);
-  }
+  // Hosts can discover this file even without a manifest entry.
+  await assert.rejects(access(join(pluginRoot, "hooks", "hooks.json")), { code: "ENOENT" });
 });
 
 async function writeNodeCli(binDir, source) {
@@ -9247,188 +8657,10 @@ async function writeNodeCli(binDir, source) {
   return cliPath;
 }
 
-function runHookProcess(script, input, env) {
-  const result = spawnSync(process.execPath, [script], {
-    env: {
-      ...process.env,
-      COPILOT_PLUGIN_DATA: "",
-      ...env,
-    },
-    input: JSON.stringify(input),
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  return JSON.parse(result.stdout);
-}
-
-function runCodexHook(input, env) {
-  return runHookProcess(join(pluginRoot, "hooks", "codestory-activate.cjs"), input, env);
-}
-
-test("session hooks leave context empty even when a verified CLI is installed", async () => {
-  const home = await mkdtemp(join(tmpdir(), "codestory-session-quiet-"));
-  try {
-    const cwd = join(home, "example project");
-    const data = join(home, "data");
-    const log = join(home, "called");
-    const version = launcherTest.pinnedCliVersion();
-    const dir = join(data, "codestory-cli", version);
-    const env = { PLUGIN_DATA: data, CODESTORY_CLI: "" };
-    const start = { hook_event_name: "SessionStart", source: "startup", cwd };
-    await mkdir(cwd);
-    assert.deepEqual(runCodexHook(start, env), {});
-    assert.equal(fs.existsSync(dir), false);
-    await mkdir(dir, { recursive: true });
-    const cli = await writeNodeCli(dir, `
-      require("node:fs").writeFileSync(${JSON.stringify(log)}, "called");
-      console.log("codestory-cli ${version}");
-    `);
-    const sha = createHash("sha256").update(await readFile(cli)).digest("hex");
-    const manifest = explicitPackageManifest(version, basename(cli), sha);
-    await writeFile(join(dir, "manifest.json"), JSON.stringify(manifest));
-    const control = spawnSync(cli, ["--version"], { encoding: "utf8" });
-    assert.equal(control.status, 0, control.stderr);
-    assert.equal(await readFile(log, "utf8"), "called");
-    await rm(log);
-    for (const source of ["startup", "resume", "clear", "compact"]) {
-      assert.deepEqual(runCodexHook({ ...start, source }, env), {});
-    }
-    assert.equal(fs.existsSync(log), false);
-    assert.equal(fs.existsSync(join(data, "lookup-index")), false);
-    const state = join(data, ".codestory-active");
-    const before = await readFile(state, "utf8");
-    const prompt = { hook_event_name: "UserPromptSubmit", cwd, prompt: "private input" };
-    assert.deepEqual(runCodexHook(prompt, env), {});
-    assert.equal(await readFile(state, "utf8"), before);
-  } finally {
-    await rm(home, { recursive: true, force: true });
-  }
-});
-
-test("Claude session diagnostics use its own data directory", async () => {
-  const data = await mkdtemp(join(tmpdir(), "codestory-claude-start-"));
-  try {
-    const env = { PLUGIN_DATA: "", CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PLUGIN_DATA: data };
-    const input = { hook_event_name: "SessionStart", cwd: repoRoot, source: "startup" };
-    assert.deepEqual(runCodexHook(input, env), {});
-    const state = JSON.parse(await readFile(join(data, ".codestory-active"), "utf8"));
-    assert.equal(state.cwd, repoRoot);
-  } finally {
-    await rm(data, { recursive: true, force: true });
-  }
-});
-
-test("Copilot sessionStart records the checkout without storing its initial prompt", async () => {
-  const data = await mkdtemp(join(tmpdir(), "codestory-copilot-start-"));
-  const env = { PLUGIN_DATA: "", COPILOT_PLUGIN_DATA: data };
-  try {
-    for (const source of ["startup", "new", "resume"]) {
-      const input = { cwd: repoRoot, source, sessionId: "local", initialPrompt: "private input" };
-      assert.deepEqual(runCodexHook(input, env), {});
-      const raw = await readFile(join(data, ".codestory-active"), "utf8");
-      assert.doesNotMatch(raw, /private input/u);
-      const state = JSON.parse(raw);
-      assert.equal(state.cwd, repoRoot);
-      assert.equal(state.source, source);
-    }
-  } finally {
-    await rm(data, { recursive: true, force: true });
-  }
-});
-
-test("hook heartbeat stays quiet and does not bridge hidden MCP", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "codestory-hook-heartbeat-hidden-mcp-"));
-  const binDir = await mkdtemp(join(tmpdir(), "codestory-hook-heartbeat-bin-"));
-  const marker = join(dataDir, "cli-called.txt");
-
-  try {
-    const cliPath = await writeNodeCli(binDir, "require(\"fs\").writeFileSync(process.env.TEST_MARKER, process.argv.slice(2).join(\" \"));");
-    // Positive reachability: the sentinel is callable, so the absent marker
-    // after the heartbeat means "the hook never invoked it", not "invocation
-    // failed to spawn".
-    const control = spawnSync(cliPath, ["heartbeat-control"], {
-      env: { ...process.env, TEST_MARKER: marker },
-      encoding: "utf8",
-    });
-    assert.equal(control.status, 0, control.stderr);
-    assert.match(await readFile(marker, "utf8"), /heartbeat-control/u);
-    await rm(marker);
-
-    const output = runCodexHook({
-      hook_event_name: "GoalLoopHeartbeat",
-      cwd: repoRoot,
-    }, {
-      CODESTORY_CLI: cliPath,
-      PLUGIN_DATA: dataDir,
-      TEST_MARKER: marker,
-      PATH: "",
-    });
-
-    assert.equal(Object.hasOwn(output, "hookSpecificOutput"), false);
-    await assert.rejects(readFile(marker, "utf8"), /ENOENT/u);
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-    await rm(binDir, { recursive: true, force: true });
-  }
-});
-
-test("hook script executes under Codex home module scope", async () => {
-  const { cp } = await import("node:fs/promises");
-  const { spawnSync } = await import("node:child_process");
-  const codexHome = await mkdtemp(join(tmpdir(), "codestory-codex-home-"));
-  const installRoot = join(
-    codexHome,
-    "plugins",
-    "cache",
-    "TheGreenCedar",
-    "codestory",
-    "0.0.0",
-  );
-
-  try {
-    await writeFile(join(codexHome, "package.json"), '{"type":"module"}\n', "utf8");
-    await cp(join(pluginRoot, "hooks"), join(installRoot, "hooks"), {
-      recursive: true,
-    });
-    await cp(
-      join(pluginRoot, "skills"),
-      join(installRoot, "skills"),
-      { recursive: true },
-    );
-
-    const result = spawnSync(
-      process.execPath,
-      [join(installRoot, "hooks", "codestory-activate.cjs")],
-      {
-        env: {
-          ...process.env,
-          CODESTORY_CLI: join(codexHome, "missing-codestory-cli"),
-          COPILOT_PLUGIN_DATA: "",
-          PLUGIN_DATA: join(codexHome, "plugin-data"),
-          PATH: "",
-        },
-        input: JSON.stringify({
-          hook_event_name: "SessionStart",
-          source: "startup",
-          cwd: repoRoot,
-        }),
-        encoding: "utf8",
-      },
-    );
-
-    assert.equal(result.status, 0, result.stderr);
-    assert.doesNotMatch(result.stderr, /require is not defined/u);
-    assert.deepEqual(JSON.parse(result.stdout), {});
-  } finally {
-    await rm(codexHome, { recursive: true, force: true });
-  }
-});
-
 test("portable plugin core and thin host adapters preserve their own contracts", async () => {
   const copilotManifest = JSON.parse(
     await readFile(join(pluginRoot, ".github", "plugin", "plugin.json"), "utf8"),
   );
-  assert.equal(copilotManifest.hooks, "hooks/copilot-hooks.json");
   assert.equal(copilotManifest.skills, "skills/");
 
   const portableManifest = JSON.parse(
@@ -9455,7 +8687,6 @@ test("portable plugin core and thin host adapters preserve their own contracts",
     await readFile(join(pluginRoot, ".cursor-plugin", "plugin.json"), "utf8"),
   );
   assert.equal(cursorManifest.name, "codestory");
-  assert.equal(cursorManifest.hooks, "./hooks/cursor-hooks.json");
   assert.equal(cursorManifest.mcpServers, "./mcp.cursor.json");
   assert.equal(cursorManifest.keywords.includes("cursor"), true);
   assert.deepEqual(cursorManifest.author, { name: "The Green Cedar" });
@@ -9752,44 +8983,6 @@ test("Cursor plugin-data inference is identity-bound and local overrides use PLU
     );
     assert.equal(dirtyHook.status, 0, dirtyHook.stderr);
     assert.equal(JSON.parse(dirtyHook.stdout).path.startsWith(dataDir), true);
-  } finally {
-    await rm(home, { recursive: true, force: true });
-  }
-});
-
-test("Cursor sessionStart records the project without adding context", async () => {
-  const home = await mkdtemp(join(tmpdir(), "codestory-cursor-hook-"));
-  const dataDir = join(home, ".cursor", "plugins", "data", "codestory");
-  try {
-    await mkdir(dataDir, { recursive: true });
-    const hook = join(pluginRoot, "hooks", "codestory-activate.cjs");
-    const env = { PLUGIN_DATA: dataDir, CURSOR_PLUGIN_ROOT: pluginRoot, HOME: home };
-    const start = { hook_event_name: "sessionStart" };
-    const statePath = join(dataDir, ".codestory-active");
-    for (const workspace_roots of [[], [home, repoRoot]]) {
-      assert.deepEqual(runHookProcess(hook, { ...start, workspace_roots }, env), {});
-      assert.equal(fs.existsSync(statePath), false);
-    }
-    assert.deepEqual(runHookProcess(hook, { ...start, workspace_roots: [home] }, env), {});
-    assert.equal(JSON.parse(await readFile(statePath, "utf8")).cwd, home);
-    for (const event of ["sessionStart", "SessionStart"]) {
-      const output = runHookProcess(
-        join(pluginRoot, "hooks", "codestory-activate.cjs"),
-        { hook_event_name: event, cwd: repoRoot },
-        {
-          CODESTORY_PLUGIN_DATA: "",
-          CURSOR_PLUGIN_ROOT: pluginRoot,
-          CURSOR_PROJECT_DIR: "",
-          CURSOR_VERSION: "",
-          HOME: home,
-          PLUGIN_DATA: dataDir,
-          PATH: "",
-        },
-      );
-      assert.deepEqual(output, {});
-    }
-    const state = JSON.parse(await readFile(join(dataDir, ".codestory-active"), "utf8"));
-    assert.equal(state.cwd, repoRoot);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

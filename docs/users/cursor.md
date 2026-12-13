@@ -1,7 +1,7 @@
 # Cursor
 
-CodeStory is a Cursor plugin: grounding rule, skill, session-start hook, and
-managed runtime launcher. It is not listed on the public [Cursor
+The Cursor plugin includes a grounding rule, skill and managed runtime launcher.
+It is not listed on the public [Cursor
 Marketplace](https://cursor.com/marketplace). Searching that catalog for
 **codestory** will not find it.
 
@@ -71,13 +71,12 @@ Shared first-use behavior: [User guide](README.md#first-use).
 
 Refresh the CodeStory marketplace in Customize, then refresh or reinstall
 **codestory** from it and reload the Cursor window. Start a fresh agent
-session. The replacement covers the rule, skill, hook, and launcher; the
-launcher then selects the matching managed runtime.
+session. The updated launcher selects the matching managed runtime.
 
 ## Advanced: repository-managed setup
 
-This is a rule-and-MCP-only mode; it does not install the plugin's grounding
-skill or session hook. Teams using it must vendor the complete
+This setup includes the rule and MCP server. The grounding skill requires
+the plugin. Teams using this setup must vendor the complete
 `plugins/codestory` package before committing the rule and MCP configuration,
 because the configuration alone does not contain the launcher. This repository's
 [rule](../../.cursor/rules/codestory.mdc) and
@@ -85,9 +84,7 @@ because the configuration alone does not contain the launcher. This repository's
 is present at `plugins/codestory`. Keep the MCP command rooted at
 `${workspaceFolder}` and do not add a repository-local plugin-data directory.
 
-Cursor's MCP install deeplinks can add an MCP server for users who intentionally
-choose manual setup, but they do not install the rule, skill, or session hook
-and are not the primary CodeStory install path.
+An MCP install link adds only the server. Install the plugin for the rule and skill.
 
 ## Local plugin development
 

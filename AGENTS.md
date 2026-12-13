@@ -64,7 +64,7 @@ pages, runbooks, and workflows own detailed mechanics.
 - `codestory-cli`: command and transport parsing, output rendering, process
   configuration capture, and managed sidecar lifecycle boundaries. Do not move
   product orchestration into adapters.
-- `plugins/codestory`: host hooks, the packaged launcher, MCP routing, and the
+- `plugins/codestory`: host manifests, the packaged launcher, MCP routing, and the
   canonical agent skill. Plugin routing selects a project per request and
   reaches product behavior through the version-matched CLI.
 - `codestory-bench`: measurement and benchmark support only; it does not own
@@ -83,8 +83,8 @@ adapter to compensate for incorrect upstream state.
   task/request, run, lease, and process identity distinct. Never replace these
   contracts with a path spelling, PID, mutable environment variable, or global
   active-project value.
-- Every MCP or plugin request selects its project explicitly. Hook-written
-  active-state files are diagnostic only and must not route a runtime.
+- Every MCP or plugin request selects its project explicitly. Ignore legacy
+  active-state files when selecting a runtime.
 - Compare existing paths and executables by native filesystem identity. Use
   platform lexical rules only for missing paths; Unix path equality remains
   case-sensitive and Windows path equality case-insensitive.

@@ -1,11 +1,11 @@
 # GitHub Copilot
 
-Copilot CLI uses a session hook for local diagnostics. Editor chat uses
-repository instructions. Connect MCP or run the CLI to look up code.
+The CLI plugin provides a skill. Editor chat uses repository instructions.
+Connect MCP or run the CLI to look up code.
 
 ## Copilot CLI
 
-### Install the hook package
+### Install the plugin
 
 From GitHub:
 
@@ -54,9 +54,8 @@ the repository you are grounding.
 ### Verify the install
 
 1. `copilot plugin list` shows **codestory**.
-2. A fresh session loads the `sessionStart` hook.
-3. The CodeStory MCP server is connected.
-4. A repository question returns cited files and symbols.
+2. The CodeStory MCP server is connected in a fresh session.
+3. A repository question returns cited files and symbols.
 
 ```text
 Where is authorization enforced, who calls it, and which tests cover it?
@@ -69,8 +68,7 @@ The first MCP request may prepare the repository and retry. Shared behavior:
 
 | Symptom | Action |
 | --- | --- |
-| Hook does not load | Confirm the plugin is installed and `node` is on `PATH` |
-| No CodeStory tools | Configure MCP; the hook does not start it |
+| No CodeStory tools | Check that `node` is on `PATH` and configure MCP |
 | Installed changes are stale | Reinstall the cached plugin and start a fresh session |
 | Tool remains blocked | Follow [shared troubleshooting](troubleshooting.md) |
 
@@ -134,6 +132,4 @@ instructions and using its ordinary source tools.
 
 ## Differences from Codex
 
-Copilot provides no CodeStory MCP auto-start. Copilot CLI has a session hook;
-editor chat has repository instructions only. Both need manual MCP setup for
-live CodeStory grounding.
+Both Copilot CLI and editor chat require manual MCP setup.
