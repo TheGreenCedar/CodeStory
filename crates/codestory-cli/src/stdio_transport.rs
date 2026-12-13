@@ -17123,38 +17123,12 @@ version = "0.11.20"
             "status materialized or resized the SHM wal-index"
         );
     }
-    /// Parks the indexing worker while `is_indexing` is set and the writer
-    /// lock is held, so a read runs against a refresh that is genuinely in
-    /// flight instead of one parked before it started.
-    struct MidIndexingHold {
-        gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-    }
-
-    impl MidIndexingHold {
-        fn arm(storage_path: &Path) -> Self {
-            let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-            let expected = storage_path.to_path_buf();
-            let hook_gate = Arc::clone(&gate);
-            codestory_runtime::set_mid_indexing_test_hook(Some(Arc::new(move |path: &Path| {
-                if path == expected.as_path() {
-                    let (released, changed) = &*hook_gate;
-                    let mut released = released.lock().expect("mid-index gate");
-                    while !*released {
-                        released = changed.wait(released).expect("mid-index gate");
-                    }
-                }
-            })));
-            Self { gate }
-        }
-    }
-
-    impl Drop for MidIndexingHold {
-        fn drop(&mut self) {
-            let (released, changed) = &*self.gate;
-            *released.lock().expect("mid-index gate") = true;
-            changed.notify_all();
-            codestory_runtime::set_mid_indexing_test_hook(None);
-        }
+    /// Use the same project-specific marker as the two-process tests.
+    /// Dropping it releases only this writer, including when a test panics.
+    fn hold_index_writer(storage_path: &Path) -> tempfile::TempPath {
+        let marker = codestory_runtime::index_writer_hold_path(storage_path);
+        std::fs::File::create_new(&marker).expect("hold index writer");
+        tempfile::TempPath::from_path(marker)
     }
 
     struct LiveStdioFixture {
@@ -17335,7 +17309,7 @@ version = "0.11.20"
         // The refresh worker parks while it owns the writer lock with
         // `is_indexing` set: reads that reach the controller observe a refresh
         // that is genuinely in flight, not one parked before indexing.
-        let _hold = MidIndexingHold::arm(&fixture.storage_path);
+        let _hold = hold_index_writer(&fixture.storage_path);
 
         fixture
             .send_call(
@@ -17386,7 +17360,7 @@ version = "0.11.20"
             "pub fn source_anchor() -> u32 { 2 }\npub fn appended_marker() {}\n",
         )
         .expect("mutate indexed source");
-        let _hold = MidIndexingHold::arm(&fixture.storage_path);
+        let _hold = hold_index_writer(&fixture.storage_path);
 
         fixture
             .send_call(
@@ -17531,7 +17505,7 @@ version = "0.11.20"
             "pub fn exact_anchor() -> u32 { 2 }\npub fn second_marker() {}\n",
         )
         .expect("mutate indexed source");
-        let _hold = MidIndexingHold::arm(&fixture.storage_path);
+        let _hold = hold_index_writer(&fixture.storage_path);
 
         fixture
             .send_call(
@@ -17571,7 +17545,10 @@ version = "0.11.20"
             "pub fn exact_anchor() -> u32 { 3 }\npub fn third_marker() {}\n",
         )
         .expect("mutate indexed source again");
-        let _hold = MidIndexingHold::arm(&fixture.storage_path);
+        let _hold = hold_index_writer(&fixture.storage_path);
+        // Finishing a different project's refresh must not release ours.
+        let other = tempfile::tempdir().expect("second project cache");
+        drop(hold_index_writer(&other.path().join("index.db")));
         fixture
             .send_call(
                 "held-packet",

@@ -6690,14 +6690,12 @@ fn two_stdio_processes_observe_only_complete_generations_during_real_refresh() {
 // second process's activation waits on the publication boundary instead of
 // failing `cache_busy`, then adopts whatever the peer published.
 
-/// `<storage>.index-writer.hold` marker companion to the lock path: the file
-/// holds a refresh parked mid-flight while it exists (see
-/// `wait_out_index_writer_hold_marker`).
+/// The companion marker parks the refresh while it owns the writer lock.
 fn stdio_writer_paths(storage_path: &str) -> (PathBuf, PathBuf) {
     let storage = PathBuf::from(storage_path);
     (
         storage.with_extension("index-writer.lock"),
-        storage.with_extension("index-writer-hold"),
+        codestory_runtime::index_writer_hold_path(&storage),
     )
 }
 

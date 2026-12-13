@@ -543,7 +543,7 @@ pub use agent::packet_batch::{
 pub use call_path_kernel::PROOF_DOMAIN;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub use controller_indexing::set_mid_indexing_test_hook;
+pub use controller_indexing::index_writer_hold_path;
 pub use index_incremental::{StaleCachedCore, observe_stale_cached_cores};
 pub use search_runtime::*;
 use semantic_doc_text::{

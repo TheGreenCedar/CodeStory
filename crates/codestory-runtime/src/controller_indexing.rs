@@ -67,46 +67,14 @@ struct IndexingCompletion {
     repository_tracking_digest: Option<codestory_workspace::RepositoryTrackingDigest>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-type MidIndexingTestHook = Option<std::sync::Arc<dyn Fn(&Path) + Send + Sync>>;
-
-#[cfg(any(test, feature = "test-support"))]
-static MID_INDEXING_TEST_HOOK: std::sync::RwLock<MidIndexingTestHook> =
-    std::sync::RwLock::new(None);
-
-/// Run `hook` while an indexing worker owns the writer lock with
-/// `is_indexing` set, so a test can hold a refresh genuinely in flight while
-/// reads pin the retained publication. The hook sees the storage path so a
-/// shared test binary only parks the run it armed for.
+/// Each test can park its writer without replacing another project's hold.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub fn set_mid_indexing_test_hook(hook: MidIndexingTestHook) {
-    *MID_INDEXING_TEST_HOOK
-        .write()
-        .expect("mid-indexing test hook lock") = hook;
+pub fn index_writer_hold_path(storage_path: &Path) -> PathBuf {
+    storage_path.with_extension("index-writer-hold")
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn run_mid_indexing_test_hook(storage_path: &Path) {
-    let hook = MID_INDEXING_TEST_HOOK
-        .read()
-        .expect("mid-indexing test hook lock")
-        .clone();
-    if let Some(hook) = hook {
-        hook(storage_path);
-    }
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-fn run_mid_indexing_test_hook(_storage_path: &Path) {}
-
-/// Extension for the spawned-process writer-hold marker: while
-/// `<storage>.index-writer-hold` exists, a run that already owns the writer
-/// lock parks before doing any work.
-#[cfg(any(test, feature = "test-support"))]
-const INDEX_WRITER_HOLD_EXTENSION: &str = "index-writer-hold";
-
-/// Spawned-process tests park a real refresh mid-flight by creating the
+/// Tests park a real refresh mid-flight by creating the
 /// `<storage>.index-writer-hold` marker: the run that already owns the writer
 /// lock waits here — still holding it — until the file disappears. Both the
 /// explicit token and the ambient activation cancellation stop the wait, and
@@ -116,7 +84,7 @@ fn wait_out_index_writer_hold_marker(
     storage_path: &Path,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<(), ApiError> {
-    let marker = storage_path.with_extension(INDEX_WRITER_HOLD_EXTENSION);
+    let marker = index_writer_hold_path(storage_path);
     if !marker.exists() {
         return Ok(());
     }
@@ -714,7 +682,6 @@ impl AppController {
                 }
             },
         };
-        run_mid_indexing_test_hook(&storage_path);
         #[cfg(any(test, feature = "test-support"))]
         if let Err(error) = wait_out_index_writer_hold_marker(&storage_path, cancel_token) {
             self.state.lock().is_indexing = false;
