@@ -61,7 +61,7 @@ impl ExplicitReply {
             }
         }
         (!names.is_empty()
-            && super::investigation::literal_names(&remaining)
+            && crate::callable_search::literal_names(&remaining)
                 .next()
                 .is_none()
             && cited_tokens(&remaining)

@@ -441,6 +441,41 @@ fn investigation_gives_an_exact_declaration_room_before_related_results() {
 }
 
 #[test]
+fn investigation_keeps_a_prose_match_ahead_of_an_unrelated_function_name() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("writer.py"),
+        "def enqueue(row):\n    \"\"\"Skip an empty record when the checksum is missing.\"\"\"\n    if not row.checksum:\n        return False\n    return True\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("audit.py"),
+        "def record(event):\n    log(event)\n",
+    )
+    .unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    let first = |question| {
+        run_lookup(
+            root,
+            cache.path(),
+            &["find", "--question", question, "--limit", "1"],
+        )
+    };
+    let explanation = first("Why does the writer skip an empty record with a missing checksum?");
+    assert!(
+        explanation.contains("if not row.checksum:"),
+        "{explanation}"
+    );
+    assert!(first("record").contains("def record(event)"));
+}
+
+#[test]
 fn investigation_keeps_the_named_function_ahead_of_a_short_test() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();
@@ -464,14 +499,17 @@ fn investigation_keeps_the_named_function_ahead_of_a_short_test() {
         cache.path(),
         &["index", "--core-only", "--format", "json"],
     );
-    for limit in ["1", "6"] {
+    for (question, limit) in [
+        ("totaldue", "1"),
+        ("How does totaldue work? Show related tests.", "6"),
+    ] {
         let reply = run_lookup(
             root,
             cache.path(),
             &[
                 "find",
                 "--question",
-                "totaldue",
+                question,
                 "--limit",
                 limit,
                 "--max-bytes",

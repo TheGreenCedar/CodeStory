@@ -60,7 +60,7 @@ pub(super) fn live_candidates(
     let mut out = String::from("Live text candidates. Call relationships unavailable here.\n");
     // A quoted identifier or an old declaration name can be meaningful
     // even if it is also a common word we drop from prose.
-    let names: HashSet<_> = super::investigation::literal_names(question)
+    let names: HashSet<_> = crate::callable_search::literal_names(question)
         .chain(changed.iter().map(|&(_, name)| name))
         .filter(|s| s.len() >= 2)
         .take(NAME_LIMIT)

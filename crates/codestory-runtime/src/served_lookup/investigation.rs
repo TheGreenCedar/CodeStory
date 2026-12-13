@@ -1,30 +1,8 @@
 use super::*;
-use crate::callable_search::{self, CallableCoverage, short_name};
+use crate::callable_search::{self, CallableCoverage, literal_names, short_name, word_boundary};
 use std::ops::Range;
 
 const MAX_RESULTS: usize = 20;
-
-fn word_boundary(c: char) -> bool {
-    !c.is_alphanumeric() && c != '_'
-}
-
-pub(super) fn literal_names(question: &str) -> impl Iterator<Item = &str> {
-    let mut quoted = question
-        .split('`')
-        .skip(1)
-        .step_by(2)
-        .filter(|s| !s.is_empty() && !s.contains(word_boundary));
-    // One quoted name is a useful anchor. A list of quoted values still
-    // participates in ordinary text search.
-    let anchor = quoted.next().filter(|_| quoted.next().is_none());
-    anchor
-        .into_iter()
-        .chain(question.split(word_boundary).filter(|s| {
-            *s == question.trim()
-                || s.contains('_')
-                || (s.chars().any(char::is_lowercase) && s.chars().skip(1).any(char::is_uppercase))
-        }))
-}
 
 // An identifier in the question outweighs a generic word in prose.
 // Keep a verified requested implementation with its index evidence.
@@ -234,7 +212,7 @@ pub fn find_implementations(
         let line_budget = body_lines.unwrap_or(0);
         let mut remaining = line_budget.div_ceil(3);
         let exact = callable_search::single_named_hit(&result.hits, question);
-        let mut exact_first = false;
+        let mut first_fits = false;
         let mut stale = result.rejected.len();
         for (position, hit) in result.hits.iter().enumerate() {
             let Some(home) = index.open(root, hit.file_id) else {
@@ -268,15 +246,16 @@ pub fn find_implementations(
                 continue;
             }
             let slots = result.hits.len() + 1 - roots.len();
-            if roots.len() == 1 {
-                exact_first = exact == Some(position);
-            }
-            let share = if exact_first && roots.len() == 1 {
+            let share = if roots.len() == 1 && exact == Some(position) {
                 remaining
             } else {
                 remaining.div_ceil(slots).min(40)
             };
-            let lines = share.min(body.lines().count());
+            let required = body.lines().count();
+            if roots.len() == 1 {
+                first_fits = required <= share;
+            }
+            let lines = share.min(required);
             remaining -= lines;
             excerpts.push(Excerpt {
                 home,
@@ -346,9 +325,9 @@ pub fn find_implementations(
         } else {
             max_bytes.saturating_sub(out.len())
         };
-        // Don't show an isolated error or inner statement when the user
-        // named one declaration. Leave at least half for other evidence.
-        let limits = if exact_first && demand[0] <= space / 2 {
+        // Reserve a whole first implementation only when both the line
+        // budget and half the available bytes can hold it.
+        let limits = if first_fits && demand[0] <= space / 2 {
             let first = demand.remove(0);
             let mut limits = section_limits(space - first, demand);
             limits.insert(0, first);

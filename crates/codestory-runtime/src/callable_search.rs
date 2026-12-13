@@ -165,11 +165,42 @@ pub(crate) fn short_name(name: &str) -> &str {
     name.rsplit(['.', ':']).next().unwrap_or(name)
 }
 
+pub(crate) fn word_boundary(c: char) -> bool {
+    !c.is_alphanumeric() && c != '_'
+}
+
+pub(crate) fn literal_names(question: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = question
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| !s.is_empty() && !s.contains(word_boundary));
+    // One quoted name is a useful anchor. A list of quoted values still
+    // participates in ordinary text search.
+    let anchor = quoted.next().filter(|_| quoted.next().is_none());
+    anchor
+        .into_iter()
+        .chain(question.split(word_boundary).filter(|s| {
+            *s == question.trim()
+                || s.contains('_')
+                || (s.chars().any(char::is_lowercase) && s.chars().skip(1).any(char::is_uppercase))
+        }))
+}
+
 pub(crate) fn single_named_hit(hits: &[CallableHit], question: &str) -> Option<usize> {
-    let words = question
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|word| !word.is_empty())
-        .collect::<std::collections::HashSet<_>>();
+    // A word in a description may also name an unrelated function.
+    // Only promote it when the leading result corroborates the name.
+    let mut words = literal_names(question).collect::<std::collections::HashSet<_>>();
+    if words.is_empty() {
+        let first = hits.first()?;
+        let name = short_name(&first.name);
+        let test = codestory_store::FileRole::classify_path(Path::new(&first.path))
+            == codestory_store::FileRole::Test;
+        words.extend(question.split(word_boundary).filter(|word| {
+            !word.is_empty()
+                && (*word == name || (test && name.split('_').any(|part| part == *word)))
+        }));
+    }
     let mut matching = hits
         .iter()
         .enumerate()
