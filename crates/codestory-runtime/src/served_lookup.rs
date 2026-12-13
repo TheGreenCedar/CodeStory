@@ -1659,13 +1659,31 @@ fn used_by(
             if edge.kind != EdgeKind::MEMBER && is_certain(&edge) {
                 sites.push((
                     edge.line.unwrap_or(source.start),
-                    edge.id.0,
+                    edge.target,
                     edge.effective_target(),
                 ));
             }
         }
     }
-    sites.sort_unstable();
+    // The raw target records the token in the caller. Its resolved target
+    // points to the declaration, which may be in a different file.
+    sites.sort_unstable_by_key(|site| site.0);
+    let ties: Vec<_> = sites
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|group| group.len() > 1)
+        .flatten()
+        .map(|site| site.1)
+        .collect();
+    let tokens = index.store.get_nodes_by_ids(&ties).unwrap_or_default();
+    for group in sites.chunk_by_mut(|a, b| a.0 == b.0) {
+        group.sort_unstable_by_key(|&(line, raw, _)| {
+            let node = tokens.get(&raw);
+            let column = node
+                .filter(|n| n.file_node_id == Some(owner.home.id) && n.start_line == Some(line))
+                .and_then(|n| n.start_col);
+            (column.unwrap_or(u32::MAX), node.map(|n| &n.serialized_name))
+        });
+    }
     let mut seen = HashSet::new();
     let mut used = Vec::new();
     for (_, _, target) in sites {

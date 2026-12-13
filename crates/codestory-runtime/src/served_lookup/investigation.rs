@@ -262,21 +262,41 @@ pub fn find_implementations(
             if remaining == 0 || named_missing {
                 continue;
             }
-            let slots = result.hits.len() + 1 - roots.len();
-            let share = if roots.len() == 1 && exact == Some(position) {
-                remaining
-            } else {
-                remaining.div_ceil(slots).min(40)
-            };
             let required = body.lines().count();
+            // Keep a short first result whole, even when there are many
+            // alternatives. Reserve at least half the lines for the rest
+            // unless the question identifies one specific declaration.
+            let slots = result.hits.len() + 1 - roots.len();
+            let share =
+                if roots.len() == 1 && (exact == Some(position) || required <= remaining / 2) {
+                    remaining
+                } else {
+                    remaining.div_ceil(slots)
+                };
             if roots.len() == 1 {
                 first_fits = required <= share;
             }
             let lines = share.min(required);
             remaining -= lines;
+            // A declaration's indexed span can start just after modifiers
+            // such as `export default`. Keep leading words for display only.
+            // Punctuation can belong to a different statement on this line.
+            let mut start = hit.start_byte as usize;
+            let prefix = home.text[..start]
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .trim_start();
+            if prefix.len() + body.lines().next().unwrap_or_default().len() <= MAX_CODE_CHARS
+                && prefix
+                    .split_whitespace()
+                    .all(|word| !word.contains(word_boundary))
+            {
+                start -= prefix.len();
+            }
             excerpts.push(Excerpt {
                 home,
-                bytes: hit.start_byte as usize..hit.end_byte as usize,
+                bytes: start..hit.end_byte as usize,
                 first: hit.start_line,
                 name: &hit.name,
                 header: format!("== {path}:{} {}\n", hit.start_line, bounded(&hit.name)),
@@ -342,16 +362,7 @@ pub fn find_implementations(
         } else {
             max_bytes.saturating_sub(out.len())
         };
-        // Reserve a whole first implementation only when both the line
-        // budget and half the available bytes can hold it.
-        let limits = if first_fits && demand[0] <= space / 2 {
-            let first = demand.remove(0);
-            let mut limits = section_limits(space - first, demand);
-            limits.insert(0, first);
-            limits
-        } else {
-            section_limits(space, demand)
-        };
+        let limits = excerpt_limits(space, demand, excerpts.len(), first_fits);
         let start = out.len();
         let mut shown = 0;
         for (excerpt, &cap) in excerpts.iter().zip(&limits) {
@@ -557,6 +568,36 @@ fn append_witness_lines(
         out.push_str(&row(i));
     }
     shown
+}
+
+/// Protect complete declarations. A list of references can share the
+/// remainder with other partial results instead of cutting off the best match.
+fn excerpt_limits(
+    space: usize,
+    mut demand: Vec<usize>,
+    declarations: usize,
+    first_fits: bool,
+) -> Vec<usize> {
+    if !first_fits || declarations == 0 || demand[0] > space / 2 {
+        return section_limits(space, demand);
+    }
+    let fair = section_limits(space, demand.clone());
+    if demand[0] == fair[0] {
+        return fair;
+    }
+    let mut reserved = vec![0; demand.len()];
+    for i in 0..declarations {
+        if i == 0 || demand[i] == fair[i] {
+            reserved[i] = std::mem::take(&mut demand[i]);
+        }
+    }
+    let Some(remaining) = space.checked_sub(reserved.iter().sum()) else {
+        return fair;
+    };
+    for (cap, share) in reserved.iter_mut().zip(section_limits(remaining, demand)) {
+        *cap += share;
+    }
+    reserved
 }
 
 /// Give each source of evidence space; return any spare bytes to longer sections.

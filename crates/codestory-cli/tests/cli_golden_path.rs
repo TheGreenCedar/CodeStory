@@ -476,7 +476,50 @@ fn investigation_keeps_a_prose_match_ahead_of_an_unrelated_function_name() {
 }
 
 #[test]
-fn investigation_keeps_the_named_function_ahead_of_a_short_test() {
+fn investigation_keeps_a_short_alternative_when_the_first_result_fits() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let mut code = String::new();
+    for (name, lines, rebate) in [
+        ("discount", 50, 9),
+        ("local_discount", 17, 8),
+        ("fixed_discount", 55, 7),
+        ("custom_discount", 55, 6),
+        ("bulk_discount", 55, 5),
+        ("store_discount", 55, 4),
+    ] {
+        code += &format!("def {name}(amount):\n");
+        code += &"    amount += 1\n".repeat(lines);
+        code += &format!("    return amount - {rebate}\n\n");
+    }
+    fs::write(project.path().join("billing.py"), code).unwrap();
+    run_cli_json(
+        project.path(),
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    let reply = run_lookup(
+        project.path(),
+        cache.path(),
+        &[
+            "find",
+            "--question",
+            "discount",
+            "--limit",
+            "6",
+            "--max-bytes",
+            "3000",
+        ],
+    );
+    assert!(reply.len() <= 3000);
+    assert!(
+        reply.contains("return amount - 9") && reply.contains("return amount - 8"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn investigation_keeps_a_first_match_that_fits_by_name_or_description() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();
     let root = project.path();
@@ -502,6 +545,7 @@ fn investigation_keeps_the_named_function_ahead_of_a_short_test() {
     for (question, limit) in [
         ("totaldue", "1"),
         ("How does totaldue work? Show related tests.", "6"),
+        ("How is the amount adjusted?", "6"),
     ] {
         let reply = run_lookup(
             root,
@@ -934,7 +978,7 @@ fn investigation_keeps_distinct_same_line_functions() {
     .unwrap();
     fs::write(
         root.join("lib.js"),
-        "function rare_js() {} function much_longer_js() {}\n",
+        "function rare_js() {} function much_longer_js() {}\nexport default async function publish_note() { return 1; }\n",
     )
     .unwrap();
     run_cli_json(
@@ -962,8 +1006,15 @@ fn investigation_keeps_distinct_same_line_functions() {
                 found.contains(&format!("1. lib.{ext}:1-1 {name}")),
                 "{found}"
             );
+            let other = names.iter().find(|&&n| n != name).unwrap();
+            assert!(!found.contains(other), "{found}");
         }
     }
+    let exported = run_lookup(root, cache.path(), &["find", "--question", "publish_note"]);
+    assert!(
+        exported.contains("2: export default async function publish_note()"),
+        "{exported}"
+    );
 }
 
 #[test]
@@ -1431,6 +1482,45 @@ fn investigation_implicit_sources_respect_normal_admission() {
             "{outside}"
         );
     }
+}
+
+#[test]
+fn read_orders_uses_by_first_source_position_before_truncating() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("go.mod"),
+        "module example.test/order\n\ngo 1.20\n",
+    )
+    .unwrap();
+    let mut source = String::from("package order\nfunc Run() int {\n    _ = Lead()\n    return ");
+    let mut steps = String::from("package order\n");
+    for i in 0..18 {
+        source.push_str(&format!("Step{i}() + "));
+    }
+    // Declaration order differs from the order of uses on the same line.
+    for i in (0..18).rev() {
+        steps.push_str(&format!("func Step{i}() int {{ return {i} }}\n"));
+    }
+    source.push_str("Lead()\n}\n");
+    steps.push_str("func Lead() int { return 1 }\n");
+    fs::write(root.join("run.go"), source).unwrap();
+    fs::write(root.join("steps.go"), steps).unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    let reply = run_lookup(root, cache.path(), &["read", "run.go:2"]);
+    let uses: Vec<_> = reply
+        .lines()
+        .filter(|line| line.starts_with("  steps.go:"))
+        .filter_map(|line| line.split_whitespace().last())
+        .collect();
+    let mut expected = vec!["Lead".to_string()];
+    expected.extend((0..14).map(|i| format!("Step{i}")));
+    assert_eq!(uses, expected, "{reply}");
 }
 
 #[test]
