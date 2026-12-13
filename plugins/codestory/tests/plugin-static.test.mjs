@@ -1951,6 +1951,8 @@ test("lean launcher keeps its read-only catalog from cold startup and the shell 
     assert.deepEqual(cold.get(2).result, warm.get(2).result);
     assert.deepEqual(cold.get(2).result.tools.map(({ name }) => name), ["find", "refs", "read"]);
     assert.equal(cold.get(1).result.capabilities.tools.listChanged, false);
+    assert.ok(cold.get(1).result.instructions?.trim());
+    assert.equal(cold.get(1).result.instructions, warm.get(1).result.instructions);
     assert.equal(cold.get(3).result.isError, true);
     assert.equal(warm.get(3).result.content[0].text, "verified selector result\n");
     assert.equal(warm.get(4).error.code, -32602);
@@ -9510,6 +9512,7 @@ test("portable plugin core and thin host adapters preserve their own contracts",
     args: ["./scripts/codestory-mcp.cjs"],
     cwd: ".",
     env: {},
+    env_vars: ["CODESTORY_MCP_TOOL_SURFACE"],
     tool_timeout_sec: 300,
   });
 

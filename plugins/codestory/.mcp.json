@@ -5,6 +5,7 @@
       "args": ["./scripts/codestory-mcp.cjs"],
       "cwd": ".",
       "env": {},
+      "env_vars": ["CODESTORY_MCP_TOOL_SURFACE"],
       "tool_timeout_sec": 300
     }
   }

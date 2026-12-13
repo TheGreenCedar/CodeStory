@@ -5205,6 +5205,7 @@ function runFailOpenMcp(status, options = {}) {
           protocolVersion: negotiatedProtocol.negotiated,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'codestory', version: resolvedVersionForStatus(liveStatus) },
+          instructions: 'Pass the absolute project root. Use find with a question for source and tests or snapshot=true for an indexed map, refs with changed=true for tracked edits, and read for paths or symbols.',
         });
       }
       try {

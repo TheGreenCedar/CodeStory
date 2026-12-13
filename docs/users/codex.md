@@ -54,6 +54,17 @@ codex.cmd plugin marketplace add TheGreenCedar/AgentPluginMarketplace --ref main
 
 The `/plugins` UI remains the normal install and refresh path.
 
+### Use only the three read-only tools
+
+To limit the plugin to `find`, `refs` and `read`, start a new Codex CLI process
+on macOS or Linux with this setting.
+
+```sh
+CODESTORY_MCP_TOOL_SURFACE=lean codex
+```
+
+This leaves the default tool list in other sessions unchanged.
+
 ## Verify the install
 
 Ask a normal code question in the fresh session:

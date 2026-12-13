@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Codex CLI now passes `CODESTORY_MCP_TOOL_SURFACE` to the plugin. Choose `lean` to expose only `find`, `refs` and `read`.
 - `cs refs --changed` shows staged and unstaged paths and the combined change from HEAD to disk. It flags omitted lines and can show the surrounding function and a test that mentions it before you index the project.
 - `cs find --question` can show the current implementation, a helper and matching tests together, even before indexing or right after an edit. A short name such as `balance_due` can find `invoice_balance_due` ahead of tests. For a single identified function, the call list focuses on what calls it and what it calls.
 - In Python, ask about `orders.submit` or `orders.Queue.run` to distinguish functions and methods with the same name. After a move, CodeStory can follow a helper into the module that supplies it, even under an import alias. It labels possible matches separately from verified calls. Lookups favor the implementation over recognized `@overload` signatures. You can still read each signature by line.
