@@ -69,6 +69,7 @@ pub fn find_implementations(
     let (mut reply, live_query) = with_pinned_index(storage_path, |store| {
         let mut index = store.map(|s| Index::scoped(s, scope.as_ref()));
         let mut supplemental = None;
+        let mut unresolved = true;
         if let Some(index) = &mut index {
             index.implicit = true;
             let mut related = String::new();
@@ -83,6 +84,7 @@ pub fn find_implementations(
                     limit,
                     &mut explicit.bodies,
                 );
+                unresolved = explicit.bodies.follow_ups.unresolved.is_some();
                 super::mention_witnesses::append_mentions(
                     &mut mentions,
                     root,
@@ -130,6 +132,14 @@ pub fn find_implementations(
                     )?;
                 }
                 append_sections(&mut explicit.text, &[&tests], max_bytes);
+            }
+            if unresolved
+                && additional.is_empty()
+                && remaining_hits > 0
+                && (max_bytes == 0 || explicit.text.len() < max_bytes)
+            {
+                let helpers = explicit.python_helpers(root, scope.as_ref(), remaining_hits);
+                append_sections(&mut explicit.text, &[&helpers], max_bytes);
             }
             remaining_bytes = max_bytes.saturating_sub(explicit.text.len());
             if remaining_hits > 0
@@ -359,6 +369,7 @@ pub fn find_implementations(
             root,
             &mut index,
             &roots,
+            named_hit.map(|i| result.hits[i].node_id),
             question,
             (line_budget / 3).min(80),
         );
@@ -607,15 +618,15 @@ fn append_witness_lines(
     shown
 }
 
-/// Protect complete declarations. A list of references can share the
-/// remainder with other partial results instead of cutting off the best match.
+/// Keep the first answer whole. If its short alternatives no longer fit
+/// together, let them share the rest of the space with the call sites.
 fn excerpt_limits(
     space: usize,
     mut demand: Vec<usize>,
     declarations: usize,
     protect_first: bool,
 ) -> Vec<usize> {
-    if !protect_first || declarations == 0 {
+    if !protect_first || declarations == 0 || demand[0] > space {
         return section_limits(space, demand);
     }
     let fair = section_limits(space, demand.clone());
@@ -623,14 +634,17 @@ fn excerpt_limits(
         return fair;
     }
     let mut reserved = vec![0; demand.len()];
+    let short_bytes: usize = (1..declarations)
+        .filter(|&i| demand[i] == fair[i])
+        .map(|i| demand[i])
+        .sum();
+    let keep_short = short_bytes <= space - demand[0];
     for i in 0..declarations {
-        if i == 0 || demand[i] == fair[i] {
+        if i == 0 || (keep_short && demand[i] == fair[i]) {
             reserved[i] = std::mem::take(&mut demand[i]);
         }
     }
-    let Some(remaining) = space.checked_sub(reserved.iter().sum()) else {
-        return fair;
-    };
+    let remaining = space - reserved.iter().sum::<usize>();
     for (cap, share) in reserved.iter_mut().zip(section_limits(remaining, demand)) {
         *cap += share;
     }
@@ -669,6 +683,7 @@ fn append_call_witnesses(
     root: &Path,
     index: &mut Index<'_>,
     roots: &[NodeId],
+    requested: Option<NodeId>,
     question: &str,
     mut lines_left: usize,
 ) {
@@ -682,6 +697,11 @@ fn append_call_witnesses(
         .map(|w| w.chars().take(5).collect::<String>().to_lowercase())
         .collect();
     for (rank, &id) in roots.iter().enumerate() {
+        // For one identified implementation, show its callers and callees.
+        // The callers' other dependencies are a second hop.
+        if requested.is_some_and(|target| target != id) {
+            continue;
+        }
         let Ok(neighborhood) = index
             .store
             .get_bounded_lookup_calls(id, TrailDirection::Both, 96)

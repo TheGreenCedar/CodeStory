@@ -1492,7 +1492,7 @@ fn python_visible_local_type_name(
     found
 }
 
-fn python_callable_has_local_binding_name(
+pub(crate) fn python_callable_has_local_binding_name(
     callable: TsNode<'_>,
     binding_name: &str,
     source: &str,
@@ -1681,7 +1681,7 @@ fn collect_python_imported_type_bindings(
     bindings
 }
 
-fn collect_python_imported_module_bindings(
+pub(crate) fn collect_python_imported_module_bindings(
     root: TsNode<'_>,
     source: &str,
 ) -> HashMap<String, String> {

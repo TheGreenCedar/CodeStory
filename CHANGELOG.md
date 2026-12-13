@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- `cs find --question` can show the current implementation, a helper and matching tests together, even before indexing or right after an edit. A short name such as `balance_due` can find `invoice_balance_due` ahead of tests that mention it. The reply distinguishes word matches from verified calls.
-- Ask about a function by name to see its body ahead of shorter tests that call it. In Python, use `orders.submit` or `orders.Queue.run` to distinguish functions and methods with the same name. Lookups put the implementation ahead of recognized `@overload` signatures. You can still read each signature by line.
+- `cs find --question` can show the current implementation, a helper and matching tests together, even before indexing or right after an edit. A short name such as `balance_due` can find `invoice_balance_due` ahead of tests. For a single identified function, the call list focuses on what calls it and what it calls.
+- In Python, ask about `orders.submit` or `orders.Queue.run` to distinguish functions and methods with the same name. After a move, CodeStory can follow a helper into the module that supplies it, even under an import alias. It labels possible matches separately from verified calls. Lookups favor the implementation over recognized `@overload` signatures. You can still read each signature by line.
 - `cs find --question` can show a complete first match past 40 lines while keeping short alternatives. It preserves leading words such as `export default` and favors a complete branch when the whole function won’t fit.
 - When you paste a long issue report into an unindexed checkout, lookup uses clues from the report to choose which files to read and which passages to show.
 - `cs refs` and `cs find --question` show different callers and callees before repeated calls between the same two functions. `cs refs --changed` shows one example per caller, leaving room for other tests. When several calls share a line, `cs read` lists their definitions in order of use where the index records their positions.

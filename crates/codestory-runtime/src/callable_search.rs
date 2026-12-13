@@ -253,15 +253,20 @@ pub(crate) fn single_named_hit(hits: &[CallableHit], question: &str) -> Option<u
                 && (*word == name || (test && name.split('_').any(|part| part == *word)))
         }));
     }
-    // A full spelling wins over a suffix, even in a test. Without one,
-    // use the same identifier boundaries as a lookup before indexing.
-    let exact = hits.iter().any(|hit| words.contains(short_name(&hit.name)));
+    // A full spelling wins over a suffix. For a single name, a test
+    // double should not hide the implementation with that same name.
+    let exact = |hit: &CallableHit| words.contains(short_name(&hit.name));
+    let has_exact = hits.iter().any(exact);
+    let prefer_source = words.len() == 1
+        && hits
+            .iter()
+            .any(|hit| exact(hit) && !is_test(Path::new(&hit.path)));
     let mut matching = hits.iter().enumerate().filter(|(_, hit)| {
-        let name = short_name(&hit.name);
-        if exact {
-            words.contains(name)
+        let path = Path::new(&hit.path);
+        if has_exact {
+            exact(hit) && (!prefer_source || !is_test(path))
         } else {
-            matches_name(Path::new(&hit.path), name, &words)
+            matches_name(path, short_name(&hit.name), &words)
         }
     });
     let (index, _) = matching.next()?;

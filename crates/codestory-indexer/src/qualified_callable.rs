@@ -31,6 +31,18 @@ impl CallableOwner<'_> {
     }
 }
 
+fn parse(
+    source: &str,
+    extension: &str,
+) -> Option<(crate::Tree, crate::languages::python::TypingDeclarations)> {
+    let config = get_language_for_ext(extension)?;
+    let mut parser = Parser::new();
+    parser.set_language(&config.language).ok()?;
+    let tree = parser.parse(source, None)?;
+    let typing = crate::languages::python::typing_declarations(config.language_name, &tree, source);
+    Some((tree, typing))
+}
+
 /// One-based source ranges starting on the name of each declaration with
 /// the exact syntactic owner.
 /// An empty result establishes no binding. The caller bounds the input bytes.
@@ -39,14 +51,7 @@ pub fn qualified_callable_ranges(
     owner: &CallableOwner<'_>,
     name: &str,
 ) -> Vec<std::ops::RangeInclusive<u32>> {
-    let Some(config) = get_language_for_ext(owner.extension()) else {
-        return Vec::new();
-    };
-    let mut parser = Parser::new();
-    if parser.set_language(&config.language).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(source, None) else {
+    let Some((tree, typing)) = parse(source, owner.extension()) else {
         return Vec::new();
     };
     let matches_text = |node: Option<TsNode<'_>>, text: &str| {
@@ -54,7 +59,6 @@ pub fn qualified_callable_ranges(
             .and_then(|node| node.utf8_text(source.as_bytes()).ok())
             == Some(text)
     };
-    let typing = crate::languages::python::typing_declarations(config.language_name, &tree, source);
     let mut lines = Vec::new();
     walk_tree_nodes(tree.root_node(), &mut |node| {
         let field = |name| node.child_by_field_name(name);
@@ -102,6 +106,89 @@ pub fn qualified_callable_ranges(
         }
     });
     lines
+}
+
+/// A spelling and its lexical owner suggest source to read. They do not
+/// establish which Python callable will run.
+pub enum PythonHelper {
+    Local(std::ops::RangeInclusive<u32>),
+    Import(String),
+}
+
+/// Follow direct calls in a single live declaration. Keep methods on the
+/// enclosing class separate from top-level functions of the same name.
+pub fn python_helpers(
+    source: &str,
+    lines: &std::ops::RangeInclusive<u32>,
+    limit: usize,
+) -> Vec<PythonHelper> {
+    use crate::languages::python;
+    let Some((tree, typing)) = parse(source, "py") else {
+        return Vec::new();
+    };
+    let mut local = std::collections::HashMap::new();
+    let mut selected = None;
+    let text = |node: TsNode<'_>| node.utf8_text(source.as_bytes()).ok();
+    walk_tree_nodes(tree.root_node(), &mut |node| {
+        if node.kind() != "function_definition" || node.has_error() {
+            return;
+        }
+        let range = node.start_position().row as u32 + 1..=node.end_position().row as u32 + 1;
+        if typing.is_declaration(*range.start()) {
+            return;
+        }
+        if &range == lines {
+            selected = Some(node);
+            return;
+        }
+        let method = enclosing(node, "class_definition").is_some_and(|class| {
+            class.start_position().row < *lines.start() as usize
+                && class.end_position().row + 1 >= *lines.end() as usize
+        });
+        if (method || enclosing(node, "module").is_some())
+            && let Some(name) = node.child_by_field_name("name").and_then(text)
+        {
+            local
+                .entry((method, name))
+                .and_modify(|span| *span = None)
+                .or_insert(Some(range));
+        }
+    });
+    let Some(active) = selected else {
+        return Vec::new();
+    };
+    let Some(body) = active.child_by_field_name("body") else {
+        return Vec::new();
+    };
+    let mut imports = python::collect_python_imported_module_bindings(tree.root_node(), source);
+    let mut helpers = Vec::new();
+    walk_tree_nodes(body, &mut |node| {
+        if node.kind() != "call" || helpers.len() == limit {
+            return;
+        }
+        let Some(call) = node.child_by_field_name("function").and_then(text) else {
+            return;
+        };
+        let (method, name) = match call.split_once('.') {
+            Some((owner, name)) if python::is_implicit_receiver(owner) => (true, name),
+            Some(_) => return,
+            None => (false, call),
+        };
+        let target = match local.remove(&(method, name)) {
+            Some(Some(lines)) => PythonHelper::Local(lines),
+            None if !method => {
+                let Some(import) = imports.remove(name) else {
+                    return;
+                };
+                PythonHelper::Import(import)
+            }
+            _ => return,
+        };
+        if method || !python::python_callable_has_local_binding_name(active, name, source) {
+            helpers.push(target);
+        }
+    });
+    helpers
 }
 
 fn enclosing<'tree>(node: TsNode<'tree>, kind: &str) -> Option<TsNode<'tree>> {

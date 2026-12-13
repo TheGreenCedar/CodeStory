@@ -541,15 +541,24 @@ fn investigation_keeps_a_first_match_that_fits_by_name_or_description() {
         "from billing import totaldue\ndef test_totaldue():\n    assert totaldue(1) == 44\n",
     )
     .unwrap();
+    fs::write(
+        root.join("archive.py"),
+        format!(
+            "def previous_totaldue(amount):\n{}    return amount\n",
+            "    amount += 2\n".repeat(28)
+        ),
+    )
+    .unwrap();
     run_cli_json(
         root,
         cache.path(),
         &["index", "--core-only", "--format", "json"],
     );
-    for (question, limit) in [
-        ("totaldue", "1"),
-        ("How does totaldue work? Show related tests.", "6"),
-        ("How is the amount adjusted?", "6"),
+    for (question, limit, budget) in [
+        ("totaldue", "1", "6000"),
+        ("How does totaldue work? Show related tests.", "6", "6000"),
+        ("How is the amount adjusted?", "6", "6000"),
+        ("totaldue", "6", "1900"),
     ] {
         let reply = run_lookup(
             root,
@@ -561,7 +570,7 @@ fn investigation_keeps_a_first_match_that_fits_by_name_or_description() {
                 "--limit",
                 limit,
                 "--max-bytes",
-                "6000",
+                budget,
             ],
         );
         assert!(
@@ -671,6 +680,11 @@ fn an_index_keeps_the_named_implementation_and_its_helper_ahead_of_test_mentions
         short.matches("1. prices.py:").count() == 1 && short.contains("return order.limit"),
         "{short}"
     );
+    let exact = lookup("Show invoice_credit_limit and its tests", "1");
+    assert!(
+        exact.starts_with("1. prices.py:") && exact.contains("return order.limit"),
+        "{exact}"
+    );
     let choices = lookup("Show payment_term", "6");
     assert!(
         choices.matches("1. ").count() == 1
@@ -682,6 +696,30 @@ fn an_index_keeps_the_named_implementation_and_its_helper_ahead_of_test_mentions
     fs::write(root.join("account.py"), "class Account:\n    pass\n").unwrap();
     let changed = lookup(question, "3");
     assert!(!changed.contains("self.owed"), "{changed}");
+}
+
+#[test]
+fn a_named_lookup_follows_its_own_calls_before_unrelated_work_in_a_caller() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("orders.go"),
+        "package orders\nfunc Discount(n int) int { return n-5 }\nfunc InvoiceTotal(n int) int { return Discount(n) }\nfunc StoreInvoice(n int) int { return InvoiceTotal(n)+ReserveId() }\nfunc ReserveId() int { return 42 }\n",
+    )
+    .unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    let ask = |question| run_lookup(root, cache.path(), &["find", "--question", question]);
+    let one = ask("How does InvoiceTotal work?");
+    assert!(one.contains("func Discount("), "{one}");
+    assert!(one.contains("StoreInvoice -> InvoiceTotal"), "{one}");
+    assert!(!one.contains("StoreInvoice -> ReserveId"), "{one}");
+    let two = ask("How do InvoiceTotal and StoreInvoice work?");
+    assert!(two.contains("StoreInvoice -> ReserveId"), "{two}");
 }
 
 #[test]
@@ -903,6 +941,97 @@ fn investigation_reads_python_modules_without_guessing_a_receiver() {
         dotted.contains("qualified declaration") && dotted.contains("return 15"),
         "{dotted}"
     );
+}
+
+#[test]
+fn a_known_module_path_can_reach_a_large_python_source_without_guessing_its_root() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir(root.join("lib")).unwrap();
+    fs::write(
+        root.join("lib/billing.py"),
+        format!(
+            "{}def submit(): return 17\n",
+            "# other code\n".repeat(16000)
+        ),
+    )
+    .unwrap();
+    let read = || {
+        run_lookup(
+            root,
+            cache.path(),
+            &["find", "--question", "Explain billing.submit"],
+        )
+    };
+    let reply = read();
+    assert!(
+        reply.contains("lib/billing.py:16001-16001 (qualified declaration)")
+            && reply.contains("return 17"),
+        "{reply}"
+    );
+    fs::write(root.join("billing.py"), "def submit(): return 42\n").unwrap();
+    assert!(!read().contains("(qualified declaration)"));
+}
+
+#[test]
+fn a_current_qualified_lookup_uses_the_called_owner_and_the_imported_module() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let package = root.join("src/orders");
+    fs::create_dir_all(&package).unwrap();
+    let module = package.join("__init__.py");
+    fs::write(&module, "class Queue:\n    def submit(self): return 0\n").unwrap();
+    index_lookup_fixture(root, cache.path());
+    fs::write(
+        &module,
+        r#"from .worker import (
+    send as dispatch,
+)
+
+class Other:
+    def normalize(self, text): return 41
+    def replace(self): return 42
+
+class Queue:
+    def submit(self, text):
+        return dispatch(self.normalize(text.replace('-', ' ')))
+    def normalize(self, text): return text.strip()
+"#,
+    )
+    .unwrap();
+    fs::write(
+        package.join("worker.py"),
+        "def send(text): return len(text)\n",
+    )
+    .unwrap();
+    fs::write(root.join("worker.py"), "def send(text): return 43\n").unwrap();
+    let unrelated = root.join("src/src/orders");
+    fs::create_dir_all(&unrelated).unwrap();
+    fs::write(unrelated.join("worker.py"), "def send(text): return 44\n").unwrap();
+    let query = |term, extra: &[&str]| {
+        let question = format!("How does orders.Queue.submit handle {term}?");
+        let mut args = vec!["find", "--question", &question];
+        args.extend(extra);
+        run_lookup(root, cache.path(), &args)
+    };
+    let ask = "successes and failures";
+    let live = query(ask, &[]);
+    assert_eq!(live, query("successes/failures", &[]));
+    assert_eq!(live.matches("def submit(").count(), 1, "{live}");
+    assert!(
+        live.contains("return len(text)") && live.contains("return text.strip()"),
+        "{live}"
+    );
+    assert!(
+        !live.contains("return 4") && !live.contains(" -> "),
+        "{live}"
+    );
+    assert!(!query(ask, &["--file-glob", "!src/orders/worker.py"]).contains("return len(text)"));
+    assert!(!query(ask, &["--limit", "1"]).contains("return text.strip()"));
+    assert!(!query(ask, &["--no-bodies"]).contains("return len(text)"));
+    assert!(query(ask, &["--max-bytes", "264"]).len() <= 264);
 }
 
 #[test]

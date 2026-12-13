@@ -59,10 +59,13 @@ impl ExplicitReply {
                 names.insert(format!("{}.{}", name.owner.name(), name.member));
             }
         }
+        // Another source location needs its own lookup. An unquoted slash
+        // in prose is not evidence of a path unless it resolved to a file.
         if names.is_empty()
-            || cited_tokens(&remaining)
-                .iter()
-                .any(|(s, _)| !s.trim().is_empty() && !identifier(s))
+            || self.locations != names.len()
+            || cited_tokens(&remaining).iter().any(|(s, quoted)| {
+                !s.trim().is_empty() && !identifier(s) && (*quoted || s.contains(['.', ':']))
+            })
         {
             return None;
         }
@@ -89,6 +92,63 @@ impl ExplicitReply {
             }
         }
         helpers
+    }
+
+    /// Follow the selected declaration without walking the repository.
+    pub(super) fn python_helpers(
+        &mut self,
+        root: &Path,
+        scope: Option<&ignore::overrides::Override>,
+        limit: usize,
+    ) -> String {
+        use codestory_indexer::qualified_callable::{PythonHelper, python_helpers};
+        let [file] = &self.targets[..] else {
+            return String::new();
+        };
+        if !file.path.ends_with(".py") || self.bodies.remaining == 0 {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut imports = Vec::new();
+        let mut show = |path: &str, text: &str, range: &RangeInclusive<u32>| {
+            let path = printable(path);
+            if self.bodies.remaining > 0 && !self.bodies.printed.has_line(&path, *range.start()) {
+                self.bodies.live_selection(
+                    &mut out,
+                    &path,
+                    text,
+                    Target::Range(*range.start(), *range.end()),
+                );
+            }
+        };
+        for helper in python_helpers(&file.text, &file.lines, limit) {
+            match helper {
+                PythonHelper::Local(span) => show(&file.path, &file.text, &span),
+                PythonHelper::Import(name) => imports.push(name),
+            }
+        }
+        let names = imports
+            .iter()
+            .filter_map(|spelling| {
+                let (module, member) = spelling.rsplit_once('.')?;
+                Some(QualifiedName {
+                    spelling,
+                    owner: CallableOwner::PythonModule(module),
+                    module: Some(module),
+                    member,
+                })
+            })
+            .collect::<Vec<_>>();
+        for helper in qualified_locations(root, scope, &names, Some(&file.path)) {
+            show(&helper.path, &helper.text, &helper.lines);
+        }
+        if !out.is_empty() {
+            out.insert_str(
+                0,
+                "Possible helpers from current source (bindings unverified):\n",
+            );
+        }
+        out
     }
 
     /// Ranking on a supplied path mostly rediscovers the file. Keep any
@@ -215,7 +275,7 @@ pub(super) fn render(
         }
     }
     if locations.len() < cap_locations && !names.is_empty() {
-        locations.extend(qualified_locations(root, scope, &names));
+        locations.extend(qualified_locations(root, scope, &names, None));
     }
     let mut budget = reply.bodies.remaining;
     let mut emitted = BTreeSet::new();
@@ -445,6 +505,27 @@ fn explicit_path(
     })
 }
 
+/// A relative import starts at its own package. Only an absolute name
+/// can refer to a module at one of the project source roots.
+fn module_stems(module: &str, importer: Option<&str>) -> Vec<String> {
+    let name = module.trim_start_matches('.');
+    if !name.split('.').all(identifier) {
+        return Vec::new();
+    }
+    let stem = name.replace('.', "/");
+    let levels = module.len() - name.len();
+    if levels == 0 {
+        return vec![stem.clone(), format!("src/{stem}"), format!("lib/{stem}")];
+    }
+    let Some(parent) = importer.and_then(|file| Path::new(file).ancestors().nth(levels)) else {
+        return Vec::new();
+    };
+    if parent.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    vec![format!("{}/{stem}", parent.display())]
+}
+
 struct QualifiedName<'a> {
     spelling: &'a str,
     owner: CallableOwner<'a>,
@@ -506,6 +587,7 @@ fn qualified_locations(
     root: &Path,
     scope: Option<&ignore::overrides::Override>,
     names: &[QualifiedName<'_>],
+    importer: Option<&str>,
 ) -> Vec<Location> {
     let mut found = names.iter().map(|_| Vec::new()).collect::<Vec<_>>();
     let mut discovery = Vec::new();
@@ -529,11 +611,13 @@ fn qualified_locations(
             let Some(module) = candidate.module else {
                 continue;
             };
-            let module = module.replace('.', "/");
-            for prefix in ["", "src/"] {
+            for stem in module_stems(module, importer) {
                 for suffix in [".py", "/__init__.py"] {
-                    let path = format!("{prefix}{module}{suffix}");
-                    let Some((path, text)) = read_path(root, scope, &path, SOURCE_SCAN_FILE_BYTES)
+                    // A named module has a short list of exact paths. Share
+                    // the name lookup budget across the allowed parses.
+                    let path = format!("{stem}{suffix}");
+                    let Some((path, text)) =
+                        read_path(root, scope, &path, NAME_BYTES / NAME_PARSE_FILES)
                     else {
                         continue;
                     };
