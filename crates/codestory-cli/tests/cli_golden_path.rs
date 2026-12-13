@@ -877,6 +877,85 @@ fn investigation_reads_the_requested_owner_when_the_method_name_is_common() {
 }
 
 #[test]
+fn method_questions_can_find_indirect_tests_after_the_implementation_changes() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    let source = root.join("jobs.py");
+    let tests = root.join("test_jobs.py");
+    fs::write(
+        &source,
+        "class Queue:\n    def run(self): return 1\n\ndef start(): return Queue().run()\n",
+    )
+    .unwrap();
+    fs::write(
+        &tests,
+        "from jobs import start\n\ndef test_queue_starts(): assert start() == 1\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("test_workers.py"),
+        "def test_worker_runs(): assert Worker().run() == 1\n",
+    )
+    .unwrap();
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    fs::write(
+        &source,
+        "class Queue:\n    def run(self): return 2\n\ndef start(): return Queue().run()\n",
+    )
+    .unwrap();
+    let ask = |extra: &[&str]| {
+        let mut args = vec!["find", "--question", "Show Queue.run and its tests."];
+        args.extend(extra);
+        run_lookup(root, cache.path(), &args)
+    };
+    let reply = ask(&[]);
+    assert!(
+        reply.contains("return 2")
+            && reply.contains("word matches only")
+            && reply.contains("test_jobs.py:3 test_queue_starts"),
+        "{reply}"
+    );
+    assert!(!reply.contains("test_workers.py"), "{reply}");
+    // A new direct check should not hide tests of the public entry point.
+    fs::write(
+        root.join("test_direct.py"),
+        "from jobs import Queue\n\ndef test_run(): assert Queue().run() == 2\n",
+    )
+    .unwrap();
+    let both = ask(&[]);
+    assert!(
+        both.contains("test_direct.py:3") && both.contains("test_queue_starts"),
+        "{both}"
+    );
+    let limited = ask(&["--limit", "2"]);
+    assert!(
+        limited.contains("test_direct.py:3") && !limited.contains("test_queue_starts"),
+        "{limited}"
+    );
+    assert!(!ask(&["--file-glob", "!test_jobs.py"]).contains("test_jobs.py"));
+    assert!(!ask(&["--limit", "1"]).contains("test_jobs.py"));
+    assert!(
+        !run_lookup(
+            root,
+            cache.path(),
+            &["find", "--question", "Show Queue.run."]
+        )
+        .contains("test_jobs.py")
+    );
+    fs::write(&tests, "def test_replacement(): pass\n").unwrap();
+    let changed = ask(&[]);
+    assert!(
+        !changed.contains("test_queue_starts") && !changed.contains("test_workers.py"),
+        "{changed}"
+    );
+}
+
+#[test]
 fn investigation_snapshot_reuses_only_discoverable_unchanged_source() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();

@@ -1,4 +1,4 @@
-use super::source_candidates::Focus;
+use super::source_candidates::{Focus, is_test};
 use super::*;
 use crate::callable_search::{self, CallableCoverage, literal_names, short_name, word_boundary};
 use std::ops::Range;
@@ -104,7 +104,7 @@ pub fn find_implementations(
                 })
             {
                 let mut tests = String::new();
-                append_test_mentions(
+                let direct = append_test_mentions(
                     &mut tests,
                     root,
                     file_globs,
@@ -112,6 +112,20 @@ pub fn find_implementations(
                     &BTreeSet::new(),
                     remaining_hits,
                 );
+                if let Some(index) = &mut index
+                    && direct.len() < remaining_hits
+                    && (max_bytes == 0 || explicit.text.len() + tests.len() < max_bytes)
+                {
+                    append_related_tests(
+                        &mut tests,
+                        root,
+                        storage_path,
+                        index,
+                        &names,
+                        &direct,
+                        remaining_hits - direct.len(),
+                    )?;
+                }
                 append_sections(&mut explicit.text, &[&tests], max_bytes);
             }
             remaining_bytes = max_bytes.saturating_sub(explicit.text.len());
@@ -236,14 +250,7 @@ pub fn find_implementations(
                 stale += 1;
                 continue;
             };
-            let Some(body) = home
-                .text
-                .get(hit.start_byte as usize..hit.end_byte as usize)
-                .filter(|body| {
-                    home.file.sha256 == hit.file_sha256
-                        && sha256_hex(body.as_bytes()) == hit.body_sha256
-                })
-            else {
+            let Some(body) = verified_body(&home, hit) else {
                 stale += 1;
                 continue;
             };
@@ -403,6 +410,14 @@ pub fn find_implementations(
         reply.text.insert_str(0, &explicit.text);
     }
     Ok(reply)
+}
+
+fn verified_body<'a>(home: &'a Verified, hit: &callable_search::CallableHit) -> Option<&'a str> {
+    home.text
+        .get(hit.start_byte as usize..hit.end_byte as usize)
+        .filter(|body| {
+            home.file.sha256 == hit.file_sha256 && sha256_hex(body.as_bytes()) == hit.body_sha256
+        })
 }
 
 /// Allocate space before choosing the lines. Cutting a rendered prefix here
@@ -1056,12 +1071,13 @@ fn append_test_mentions(
     names: &BTreeSet<String>,
     modules: &BTreeSet<String>,
     limit: usize,
-) {
+) -> HashMap<String, u32> {
+    let mut direct = HashMap::new();
     let Ok(files) = live_walk(root, globs) else {
-        return;
+        return direct;
     };
     let Ok(canonical) = root.canonicalize() else {
-        return;
+        return direct;
     };
     // A class import on its own says nothing about the requested method.
     // Keep the owner's spelling for file selection, then show the member.
@@ -1078,7 +1094,7 @@ fn append_test_mentions(
             break;
         }
         let relative = path.strip_prefix(root).unwrap_or(&path);
-        if codestory_store::FileRole::classify_path(relative) == codestory_store::FileRole::Test {
+        if is_test(relative) {
             // Rank filenames before spending the read budget. Only a match in
             // the live test body can provide evidence about a changed name.
             let stem = test_name_key(&path.file_stem().unwrap_or_default().to_string_lossy());
@@ -1092,7 +1108,6 @@ fn append_test_mentions(
     bounded_scan |= tests.len() > MAX_TEST_FILES;
     tests.sort_unstable();
     let mut bytes = Vec::new();
-    let mut count = 0;
     for (_, _, path) in tests.into_iter().take(MAX_TEST_FILES) {
         let Some(text) =
             super::source_candidates::load_live(&canonical, &path, 128 * 1024, &mut bytes)
@@ -1112,28 +1127,97 @@ fn append_test_mentions(
         }
         for (i, line) in text.lines().enumerate() {
             if members.iter().any(|name| word_offset(line, name).is_some()) {
-                if count == 0 {
+                if direct.is_empty() {
                     out.push_str("Test source mentioning a name (text matches, unexecuted):\n");
                 }
+                let relative = project_path(root, &path);
                 let _ = writeln!(
                     out,
                     "  {}:{} {}",
-                    printable(&project_path(root, &path)),
+                    printable(&relative),
                     i + 1,
                     bounded(line.trim())
                 );
-                count += 1;
-                if count == limit {
-                    return;
+                direct.insert(relative, (i + 1) as u32);
+                if direct.len() == limit {
+                    return direct;
                 }
                 break;
             }
         }
     }
-    if count == 0 {
-        out.push_str("The inspected test files contained no reference to these names.\n");
+    if direct.is_empty() {
+        out.push_str("No direct reference in the inspected tests.\n");
     }
     if bounded_scan {
         out.push_str("Test file search was bounded.\n");
     }
+    direct
+}
+
+/// An indirect test can exercise a method through a public entry point.
+/// Require a word from its owner so a shared name like `run` isn't enough.
+fn append_related_tests(
+    out: &mut String,
+    root: &Path,
+    storage_path: &Path,
+    index: &mut Index<'_>,
+    names: &BTreeSet<String>,
+    direct: &HashMap<String, u32>,
+    limit: usize,
+) -> Result<(), ApiError> {
+    use super::source_candidates::{question_terms, tokens};
+    let owners = names
+        .iter()
+        .filter_map(|n| n.split_once('.').map(|(owner, _)| owner))
+        .collect::<Vec<_>>();
+    let terms = question_terms(&owners.join(" "));
+    if terms.is_empty() {
+        return Ok(());
+    }
+    let query = names
+        .iter()
+        .flat_map(|n| n.split('.'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let matches = callable_search::query(
+        index.store,
+        storage_path,
+        root,
+        &query,
+        limit,
+        |path| is_test(Path::new(path)) && in_scope(index.scope, Path::new(path)),
+        || false,
+    )?;
+    index.refresh_recommended |= matches.refresh_recommended;
+    let mut first = true;
+    for hit in matches.hits {
+        if direct
+            .get(&hit.path)
+            .is_some_and(|line| (hit.start_line..=hit.end_line).contains(line))
+        {
+            continue;
+        }
+        let Some(home) = index.open(root, hit.file_id) else {
+            continue;
+        };
+        let Some(body) = verified_body(&home, &hit) else {
+            continue;
+        };
+        if tokens(&hit.name, &terms) == 0 && tokens(body, &terms) == 0 {
+            continue;
+        }
+        if first {
+            out.push_str("Possible tests (word matches only):\n");
+            first = false;
+        }
+        let _ = writeln!(
+            out,
+            "  {}:{} {}",
+            printable(&hit.path),
+            hit.start_line,
+            bounded(&hit.name)
+        );
+    }
+    Ok(())
 }

@@ -359,7 +359,7 @@ fn implementation_file(path: &Path) -> bool {
         )
 }
 
-fn is_test(path: &Path) -> bool {
+pub(super) fn is_test(path: &Path) -> bool {
     codestory_store::FileRole::classify_path(path) == codestory_store::FileRole::Test
 }
 
