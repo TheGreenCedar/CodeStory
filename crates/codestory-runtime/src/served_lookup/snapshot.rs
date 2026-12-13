@@ -151,14 +151,12 @@ fn safe_label(value: &str) -> bool {
 }
 
 fn first_call(root: &Path, index: &mut Index<'_>, id: NodeId) -> Option<Located> {
-    let mut edges = index
+    let edges = index
         .store
-        .get_bounded_raw_incident_edges(id, 96)
+        .get_bounded_lookup_calls(id, TrailDirection::Outgoing, 4)
         .ok()?
         .edges;
-    edges.retain(|e| e.kind == EdgeKind::CALL && e.effective_source() == id);
-    edges.sort_by_key(|e| (e.line, e.id.0));
-    edges.iter().take(4).find_map(|edge| {
+    edges.iter().find_map(|edge| {
         let (_, callee, _) = index.verified_call(root, edge)?;
         (safe_label(callee.path()) && safe_label(&callee.definition().name)).then_some(callee)
     })

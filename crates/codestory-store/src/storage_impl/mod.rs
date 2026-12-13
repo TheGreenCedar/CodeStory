@@ -137,25 +137,12 @@ const RAW_CALL_EDGES_BY_EFFECTIVE_SOURCE_SQL: &str = "SELECT e.id, e.source_node
        AND e.resolved_source_node_id IS NULL
      ORDER BY id ASC";
 
-// Give every caller a turn before a second site in the same function.
-// Do this before limiting rows. Index IDs can change across checkouts.
-const RAW_CALLERS_SQL: &str = "
-    WITH calls(id) AS (
-        SELECT id FROM edge INDEXED BY idx_edge_kind_resolved_target
-        WHERE kind = ?2 AND resolved_target_node_id = ?1
-        UNION ALL
-        SELECT id FROM edge INDEXED BY idx_edge_kind_target
-        WHERE kind = ?2 AND target_node_id = ?1 AND resolved_target_node_id IS NULL
-    )
-    SELECT e.id, e.source_node_id, e.target_node_id, e.kind, e.file_node_id, e.line,
-           e.resolved_source_node_id, e.resolved_target_node_id, e.confidence,
-           e.callsite_identity, e.certainty, e.candidate_target_node_ids
-    FROM calls JOIN edge e ON e.id = calls.id
-    LEFT JOIN file f ON f.id = e.file_node_id
-    ORDER BY ROW_NUMBER() OVER (
-        PARTITION BY COALESCE(e.resolved_source_node_id, e.source_node_id)
-        ORDER BY e.line NULLS LAST, e.id
-    ), f.path, e.line, e.id";
+const RAW_CALLER_IDS_SQL: &str = "
+    SELECT id FROM edge INDEXED BY idx_edge_kind_resolved_target
+    WHERE kind = ?2 AND resolved_target_node_id = ?1
+    UNION ALL
+    SELECT id FROM edge INDEXED BY idx_edge_kind_target
+    WHERE kind = ?2 AND target_node_id = ?1 AND resolved_target_node_id IS NULL";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoundedRawCallEdges {
@@ -8559,14 +8546,41 @@ impl Storage {
         )
     }
 
-    /// Incoming calls for a changed declaration, in rounds of distinct
-    /// callers. The runtime still verifies the binding and current source.
-    pub fn get_bounded_raw_callers(
+    /// Sample call sites for display. Give each caller/callee pair one site
+    /// before repeats, in source order across checkouts. The runtime still
+    /// verifies each binding and the live source before showing it.
+    pub fn get_bounded_lookup_calls(
         &self,
-        target: NodeId,
+        node: NodeId,
+        direction: TrailDirection,
         maximum: u32,
     ) -> Result<BoundedRawCallEdges, StorageError> {
-        self.bounded_calls(RAW_CALLERS_SQL, target, maximum)
+        let ids = match direction {
+            TrailDirection::Incoming => RAW_CALLER_IDS_SQL.to_owned(),
+            TrailDirection::Outgoing => {
+                format!("SELECT id FROM ({RAW_CALL_EDGES_BY_EFFECTIVE_SOURCE_SQL})")
+            }
+            // UNION counts a recursive call only once.
+            TrailDirection::Both => format!(
+                "{RAW_CALLER_IDS_SQL} UNION SELECT id FROM ({RAW_CALL_EDGES_BY_EFFECTIVE_SOURCE_SQL})"
+            ),
+        };
+        let sql = format!(
+            "WITH calls(id) AS ({ids})
+             SELECT e.id, e.source_node_id, e.target_node_id, e.kind, e.file_node_id, e.line,
+                    e.resolved_source_node_id, e.resolved_target_node_id, e.confidence,
+                    e.callsite_identity, e.certainty, e.candidate_target_node_ids
+             FROM calls JOIN edge e ON e.id = calls.id
+             LEFT JOIN file f ON f.id = e.file_node_id
+             LEFT JOIN node target ON target.id = COALESCE(e.resolved_target_node_id, e.target_node_id)
+             ORDER BY ROW_NUMBER() OVER (
+                 PARTITION BY COALESCE(e.resolved_source_node_id, e.source_node_id),
+                              COALESCE(e.resolved_target_node_id, e.target_node_id)
+                 ORDER BY e.line NULLS LAST, e.id
+             ), COALESCE(e.resolved_target_node_id, e.target_node_id) = ?1 DESC,
+                f.path, e.line, target.serialized_name, e.id"
+        );
+        self.bounded_calls(&sql, node, maximum)
     }
 
     fn bounded_calls(

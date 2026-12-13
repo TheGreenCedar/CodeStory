@@ -5,7 +5,7 @@
 - Before indexing or immediately after an edit, `cs find --question` can show the current implementation, a helper and matching tests together. The reply labels live text separately from verified calls.
 - Ask about a function by name to see its body ahead of shorter tests that call it. For long functions, the excerpt favors a complete branch that fits the reply. In Python, use `orders.submit` or `orders.Queue.run` to distinguish functions and methods with the same name.
 - When you paste a long issue report into an unindexed checkout, lookup uses clues from the report to choose which files to read and which passages to show.
-- `cs refs --changed` shows one example per caller of a changed function. Repeated calls inside a single test leave room for other tests.
+- `cs refs` and `cs find --question` show different callers and callees before repeated calls between the same two functions. `cs refs --changed` shows one example per caller, leaving room for other tests.
 - Python indexing recognizes decorator uses as references and keeps calls in type stubs out of runtime evidence. Rust methods stay attached to the local type when another module defines an associated type of the same name.
 - Fixed a crash in development builds when indexing chained calls such as `build().first().second()` in Swift and PHP.
 - Rerun `codestory-cli setup` for your host to get examples that call its installed launcher even when `cs` is missing from your shell path.
@@ -24,7 +24,7 @@ New plugin sessions open without a generic repository tour or a required skill r
 
 Given a file and starting line, `cs read PATH:LINE` showed the complete function in **600 of 600** lookups across six languages. Reading 40 lines with `sed` covered 558. On those 558 matches, CodeStory returned **42.1% fewer text tokens** (94,556 vs. 163,171). A 10-line window used fewer tokens on short functions but covered only 303 of 600.
 
-The [comparison and raw counts](https://github.com/TheGreenCedar/CodeStory/issues/2653) use 60 public repository excerpts and count reply text with `o200k_base`. They exclude indexing, startup and model work. The on-demand map used a median of 91 tokens per checkout. When starting with a description alone, CodeStory ranked the target in the first five results 374 times out of 600, compared with 359 for a standalone keyword ranker.
+The [comparison](https://github.com/TheGreenCedar/CodeStory/pull/2654) uses 60 public repository excerpts and counts reply text with `o200k_base`. It excludes indexing, startup and model work. The on-demand map used a median of 92 tokens per checkout. When starting with a description alone, CodeStory ranked the target in the first five results 372 times out of 600, compared with 359 for a standalone keyword ranker.
 
 Smaller replies did not translate into lower total token use in a three-task Django pilot. With ordinary shell tools, agents used 504,327 tokens in total. Asking them to start with CodeStory raised that to 569,488 (+12.9%, including cached input). When given a choice, none of the three agents used CodeStory. This small sample cannot predict costs on other projects.
 

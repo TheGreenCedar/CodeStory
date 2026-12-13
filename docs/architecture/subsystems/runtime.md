@@ -36,7 +36,8 @@ adapter syntax, SQLite mechanics, parsers, or model execution.
 - Before indexing and after edits, live search can parse declarations and find possible helpers and tests in the current files. In Python it checks dotted names against modules and package initializers in the checkout root and `src/`. It shows a direct range for a single matching declaration. This is a source lookup and does not resolve runtime imports or aliases.
 - For a report with several clues, the search uses paths to prioritize reads within its limits. It counts a term once per file so repeated mentions in one file cannot inflate its importance.
 - When an unchanged published core lacks a usable function index, an explicit refresh can build it alongside the sealed generation. The replacement belongs to that exact core and run. The existing broad-search data and active publication stay usable throughout repair.
-- For tracked edits, the workspace compares a pinned Git HEAD tree with the current worktree. The runtime maps changed lines to a matching indexed file on either side and labels pre-edit declarations. The store orders incoming calls by source path and line, taking one site per caller before repeats. The runtime shows one verified example per caller for each affected declaration.
+- For direct lookups the store takes one site per caller and callee pair before repeats. Within a round it orders incoming calls first, then by source path and line. The runtime verifies both files before showing a call.
+- For tracked edits, the workspace compares a pinned Git HEAD tree with the current worktree. The runtime maps changed lines to a matching indexed file on either side, labels pre-edit declarations and shows one verified example per caller for each affected declaration.
 - `src/search/`: runtime search state and graph-native documents
 - `src/agent/`: execution residuals (orchestrator, retrieval-primary, packet
   batch/probe/search, traces). Packet *planning* lives in

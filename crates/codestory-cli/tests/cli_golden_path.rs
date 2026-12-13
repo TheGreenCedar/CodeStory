@@ -984,7 +984,8 @@ fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
         root.join("caller.go"),
         "package adjust\nfunc Schedule() int {\n    return Delay()\n}\n\
          func First() int {\n    _ = Cutoff()\n    _ = Cutoff()\n    return Cutoff()\n}\n\
-         func Second() int { return Cutoff() }\nfunc Third() int { return Cutoff() }\n",
+         func Second() int { return Cutoff() }\nfunc Third() int { return Cutoff() }\n\
+         func Top() int { return First() }\n",
     )
     .unwrap();
     fs::write(root.join("delay_test.go"), "package adjust\nimport \"testing\"\nfunc TestDelay(t *testing.T) { if Delay() < 1 { t.Fatal(\"delay\") } }\n").unwrap();
@@ -1033,6 +1034,25 @@ fn investigation_finds_a_body_and_links_disjoint_edits_to_verified_callers() {
         "{answer}"
     );
     assert!(answer.contains("Schedule -> Delay"), "{answer}");
+    for request in [
+        &["find", "--question", "Explain `delay.go:8` and its callers"][..],
+        &["find", "--question", "Who calls Cutoff?"],
+        &["refs", "delay.go:8"],
+        &["refs", "delay.go::Cutoff"],
+    ] {
+        let witnesses = lookup(&[request, &["--limit", "3"]].concat());
+        for caller in ["First", "Second", "Third"] {
+            assert!(
+                witnesses.contains(&format!("{caller} -> Cutoff")),
+                "{request:?}\n{witnesses}"
+            );
+        }
+    }
+    let both = lookup(&["refs", "caller.go::First", "--limit", "2"]);
+    assert!(
+        both.contains("Top -> First") && both.contains("First -> Cutoff"),
+        "{both}"
+    );
     let location = "Explain `delay.go:4` and its callers";
     let direct = lookup(&["find", "--question", location, "--limit", "1"]);
     assert!(

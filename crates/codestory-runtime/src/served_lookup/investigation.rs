@@ -594,7 +594,7 @@ fn append_call_witnesses(
     question: &str,
     mut lines_left: usize,
 ) {
-    let mut seen_sites = HashSet::new();
+    let mut seen_pairs = HashMap::new();
     let mut peers = Vec::new();
     let mut skipped = 0;
     let mut truncated = false;
@@ -604,23 +604,23 @@ fn append_call_witnesses(
         .map(|w| w.chars().take(5).collect::<String>().to_lowercase())
         .collect();
     for (rank, &id) in roots.iter().enumerate() {
-        let Ok(neighborhood) = index.store.get_bounded_raw_incident_edges(id, 96) else {
+        let Ok(neighborhood) = index
+            .store
+            .get_bounded_lookup_calls(id, TrailDirection::Both, 96)
+        else {
             skipped += 1;
             continue;
         };
         truncated |= neighborhood.truncated;
         let mut links = Vec::new();
         for edge in neighborhood.edges {
-            if edge.kind != EdgeKind::CALL
-                || (edge.effective_source() != id && edge.effective_target() != id)
-            {
-                continue;
-            }
             let Some((caller, callee, line)) = index.verified_call(root, &edge) else {
                 skipped += 1;
                 continue;
             };
-            if !seen_sites.insert((caller.home.id, line, callee.definition().id)) {
+            let pair = (caller.definition().id, callee.definition().id);
+            if let Some(previous_line) = seen_pairs.insert(pair, line) {
+                truncated |= previous_line != line;
                 continue;
             }
             let calls_out = caller.definition().id == id;
@@ -935,7 +935,11 @@ fn show_changed_callers(
         if let Some(&name) = name_segments(&def.name).last() {
             names.push(name.to_string());
         }
-        let Ok(edges) = index.store.get_bounded_raw_callers(def.node_id, 128) else {
+        let Ok(edges) =
+            index
+                .store
+                .get_bounded_lookup_calls(def.node_id, TrailDirection::Incoming, 128)
+        else {
             unavailable += 1;
             continue;
         };

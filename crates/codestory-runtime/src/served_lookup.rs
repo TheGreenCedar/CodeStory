@@ -27,6 +27,7 @@
 use codestory_contracts::api::ApiError;
 use codestory_contracts::graph::{
     Edge, EdgeKind, NodeId, NodeKind, OccurrenceKind, ResolutionCertainty, TrailCallerScope,
+    TrailDirection,
 };
 use codestory_store::{StorageError, Store};
 use codestory_workspace::ProjectRelativePathResolution;
@@ -648,12 +649,6 @@ fn list_relationships(
 ) {
     use std::collections::VecDeque;
 
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-    enum Follow {
-        Both,
-        Callers,
-        Callees,
-    }
     let mut opened = Vec::new();
     let mut opened_ids = HashSet::new();
     let mut call_lines = HashMap::new();
@@ -662,7 +657,7 @@ fn list_relationships(
         if let Some(definition) = index.locate(root, id) {
             opened_ids.insert(id);
             opened.push(definition);
-            queue.push_back((id, Follow::Both));
+            queue.push_back((id, TrailDirection::Both));
         }
     }
     let mut seen_edges = HashSet::new();
@@ -673,61 +668,18 @@ fn list_relationships(
     let mut excluded = 0;
     let mut truncated = false;
     'traverse: while let Some((id, follow)) = queue.pop_front() {
-        if visited.contains(&(id, Follow::Both)) || !visited.insert((id, follow)) {
+        if visited.contains(&(id, TrailDirection::Both)) || !visited.insert((id, follow)) {
             continue;
         }
-        let mut edges = Vec::new();
-        if index.implicit {
-            let Ok(batch) = index.store.get_bounded_raw_incident_edges(id, 96) else {
-                unavailable += 1;
-                continue;
-            };
-            truncated |= batch.truncated;
-            edges = batch.edges;
-            edges.retain(|edge| {
-                edge.kind == EdgeKind::CALL
-                    && ((follow != Follow::Callers && edge.effective_source() == id)
-                        || (follow != Follow::Callees && edge.effective_target() == id))
-            });
-        } else if follow != Follow::Callers {
-            edges = index
-                .store
-                .get_outgoing_edges_for_node_id(
-                    id,
-                    &[EdgeKind::CALL],
-                    TrailCallerScope::IncludeTestsAndBenches,
-                    true,
-                )
-                .unwrap_or_else(|_| {
-                    unavailable += 1;
-                    Vec::new()
-                });
-        }
-        if !index.implicit && follow != Follow::Callees {
-            edges.extend(
-                index
-                    .store
-                    .get_incoming_edges_for_node_id(
-                        id,
-                        &[EdgeKind::CALL],
-                        TrailCallerScope::IncludeTestsAndBenches,
-                        true,
-                    )
-                    .unwrap_or_else(|_| {
-                        unavailable += 1;
-                        Vec::new()
-                    }),
-            );
-        }
-        edges.sort_by_key(|edge| {
-            let outgoing = edge.effective_source() == id;
-            (
-                if index.implicit { outgoing } else { !outgoing },
-                edge.line,
-                edge.id.0,
-            )
-        });
-        for edge in edges {
+        // Questions sample the neighborhood. Explicit selectors must still
+        // look past excluded and stale sites to fill the requested limit.
+        let maximum = if index.implicit { 96 } else { u32::MAX };
+        let Ok(batch) = index.store.get_bounded_lookup_calls(id, follow, maximum) else {
+            unavailable += 1;
+            continue;
+        };
+        truncated |= batch.truncated;
+        for edge in batch.edges {
             if !seen_edges.insert(edge.id) {
                 continue;
             }
@@ -785,12 +737,12 @@ fn list_relationships(
                 target.definition().qualified
             );
             sites += 1;
-            if follow == Follow::Both {
+            if follow == TrailDirection::Both {
                 // Continue in the same direction without reopening the caller's siblings.
                 if source_id == id {
-                    queue.push_back((target_id, Follow::Callees));
+                    queue.push_back((target_id, TrailDirection::Outgoing));
                 } else {
-                    queue.push_back((source_id, Follow::Callers));
+                    queue.push_back((source_id, TrailDirection::Incoming));
                 }
             }
             for (id, endpoint) in [(source_id, source), (target_id, target)] {

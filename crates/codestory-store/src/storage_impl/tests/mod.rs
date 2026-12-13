@@ -14288,7 +14288,7 @@ fn raw_call_edges_by_effective_source_match_the_broad_edge_filter() -> Result<()
     );
 
     // Calls redirected to another target do not count against the limit.
-    let incoming = storage.get_bounded_raw_callers(NodeId(22), 1)?;
+    let incoming = storage.get_bounded_lookup_calls(NodeId(22), TrailDirection::Incoming, 1)?;
     assert!(!incoming.truncated);
     assert_eq!(incoming.edges[0].id, EdgeId(3));
     let mut repeated: Vec<_> = (10..160)
@@ -14304,10 +14304,47 @@ fn raw_call_edges_by_effective_source_match_the_broad_edge_filter() -> Result<()
         .collect();
     repeated.last_mut().unwrap().resolved_source = Some(NodeId(11));
     storage.insert_edges_batch(&repeated)?;
-    let calls = storage.get_bounded_raw_callers(NodeId(21), 2)?;
+    let calls = storage.get_bounded_lookup_calls(NodeId(21), TrailDirection::Incoming, 2)?;
     assert!(calls.truncated);
     assert_eq!(calls.edges[0], *raw_uncertain);
     assert_eq!(calls.edges[1].id, EdgeId(159));
+
+    // A recursive call qualifies on both sides. It must count only once.
+    storage.insert_edges_batch(&[Edge {
+        id: EdgeId(160),
+        source: NodeId(21),
+        target: NodeId(21),
+        kind: EdgeKind::CALL,
+        file_node_id: Some(NodeId(1)),
+        line: Some(9),
+        ..Default::default()
+    }])?;
+    let all = storage.get_edges()?;
+    for id in [NodeId(10), NodeId(21)] {
+        for direction in [
+            TrailDirection::Incoming,
+            TrailDirection::Outgoing,
+            TrailDirection::Both,
+        ] {
+            let mut expected = all
+                .iter()
+                .filter(|edge| {
+                    edge.kind == EdgeKind::CALL
+                        && ((direction != TrailDirection::Incoming
+                            && edge.effective_source() == id)
+                            || (direction != TrailDirection::Outgoing
+                                && edge.effective_target() == id))
+                })
+                .map(|edge| edge.id.0)
+                .collect::<Vec<_>>();
+            let batch = storage.get_bounded_lookup_calls(id, direction, expected.len() as u32)?;
+            assert!(!batch.truncated);
+            let mut actual = batch.edges.iter().map(|edge| edge.id.0).collect::<Vec<_>>();
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(actual, expected, "{id:?} {direction:?}");
+        }
+    }
     Ok(())
 }
 
@@ -14400,7 +14437,7 @@ fn raw_route_edge_lookup_costs_less_vm_work_than_the_broad_edge_scan() -> Result
         count_vm_steps(&|| storage.get_raw_call_edges_by_effective_source(NodeId(ROUTE_NODE_ID)))?;
     let (callers, caller_callbacks) = count_vm_steps(&|| {
         Ok(storage
-            .get_bounded_raw_callers(NodeId(ROUTE_NODE_ID), 128)?
+            .get_bounded_lookup_calls(NodeId(ROUTE_NODE_ID), TrailDirection::Incoming, 128)?
             .edges)
     })?;
     assert_eq!(callers.len(), 4);
