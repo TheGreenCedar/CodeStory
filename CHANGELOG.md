@@ -23,11 +23,13 @@ New plugin sessions open without a generic repository tour or a required skill r
 
 ### Read a function without guessing its length
 
-Given a file and starting line, `cs read PATH:LINE` showed the complete function in **600 of 600** lookups across six languages. Reading 40 lines with `sed` covered 558. On those 558 matches, CodeStory returned **42.1% fewer text tokens** (94,556 vs. 163,171). A 10-line window used fewer tokens on short functions but covered only 303 of 600.
+Given a file and starting line, `cs read PATH:LINE` showed every nonblank line of the function in **600 of 600** lookups across six languages. Reading 40 lines with `sed` covered 558. On those 558 matches, CodeStory returned **42.1% fewer text tokens** (94,556 vs. 163,171). A 10-line window used fewer tokens on short functions but covered only 303 of 600.
 
-The [comparison](https://github.com/TheGreenCedar/CodeStory/pull/2654) uses 60 public repository excerpts and counts reply text with `o200k_base`. It excludes indexing, startup and model work. The on-demand map used a median of 92 tokens per checkout. When starting with a description alone, CodeStory ranked the target in the first five results 372 times out of 600, compared with 359 for a standalone keyword ranker.
+The [comparison](https://github.com/TheGreenCedar/CodeStory/pull/2654) used 60 public repository excerpts, a 7,500-byte limit and `o200k_base` to count reply text. It excludes indexing, startup and model work. Adding a repository map to every read would cut the saving to 5.0%. The map is available on demand.
 
-Smaller replies did not translate into lower total token use in a three-task Django pilot. With ordinary shell tools, agents used 504,327 tokens in total. Asking them to start with CodeStory raised that to 569,488 (+12.9%, including cached input). When given a choice, none of the three agents used CodeStory. This small sample cannot predict costs on other projects.
+Starting from a description alone, CodeStory placed the target function in the top five on 374 of 600 lookups, compared with 359 for keyword search. CodeStory showed every nonblank line of the function in 360 cases.
+
+Codex completed four engineering tasks both with and without an earlier build of CodeStory. With CodeStory installed, it used 700,949 tokens including cached input, up 11.7% from 627,525. On a separate edit after a refactor, it used 1.3% fewer. These trials are too small to predict savings on other projects.
 
 ### Upgrading from 0.17.7
 
