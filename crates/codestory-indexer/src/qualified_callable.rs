@@ -54,7 +54,7 @@ pub fn qualified_callable_ranges(
             .and_then(|node| node.utf8_text(source.as_bytes()).ok())
             == Some(text)
     };
-    let overloads = crate::languages::python::overload_lines(config.language_name, &tree, source);
+    let typing = crate::languages::python::typing_declarations(config.language_name, &tree, source);
     let mut lines = Vec::new();
     walk_tree_nodes(tree.root_node(), &mut |node| {
         let field = |name| node.child_by_field_name(name);
@@ -93,7 +93,7 @@ pub fn qualified_callable_ranges(
             _ => false,
         };
         if correct
-            && !overloads.contains(&(node.start_position().row as u32 + 1))
+            && !typing.is_declaration(node.start_position().row as u32 + 1)
             && let Some(named) = field("name")
         {
             let first = named.start_position().row as u32 + 1;
@@ -112,7 +112,12 @@ fn enclosing<'tree>(node: TsNode<'tree>, kind: &str) -> Option<TsNode<'tree>> {
         }
         if !matches!(
             current.kind(),
-            "block" | "declaration_list" | "decorated_definition"
+            "block"
+                | "declaration_list"
+                | "decorated_definition"
+                | "if_statement"
+                | "elif_clause"
+                | "else_clause"
         ) {
             return None;
         }

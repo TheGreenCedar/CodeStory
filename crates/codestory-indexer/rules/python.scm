@@ -34,23 +34,23 @@
   attr (@name.node) end_col = (end-column @name)
 }
 
-;; Membership
+;; A conditional in a class body does not create a new lexical scope.
 (class_definition
   name: (identifier) @class_name
-  body: (block
-    (function_definition
-      name: (identifier) @method_name)))
-{
-  edge @class_name.node -> @method_name.node
-  attr (@class_name.node -> @method_name.node) kind = "MEMBER"
-}
-
-(class_definition
-  name: (identifier) @class_name
-  body: (block
-    (decorated_definition
-      definition: (function_definition
-        name: (identifier) @method_name))))
+  body: (block [
+    (function_definition name: (identifier) @method_name)
+    (decorated_definition (function_definition name: (identifier) @method_name))
+    (if_statement [
+      (block [
+        (function_definition name: (identifier) @method_name)
+        (decorated_definition (function_definition name: (identifier) @method_name))
+      ])
+      (_ (block [
+        (function_definition name: (identifier) @method_name)
+        (decorated_definition (function_definition name: (identifier) @method_name))
+      ]))
+    ])
+  ]))
 {
   edge @class_name.node -> @method_name.node
   attr (@class_name.node -> @method_name.node) kind = "MEMBER"

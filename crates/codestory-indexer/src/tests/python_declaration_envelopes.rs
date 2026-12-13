@@ -193,6 +193,11 @@ def registered(key): pass
         .collect::<Vec<_>>();
     names.sort_unstable();
     assert_eq!(names, ["parse_item", "registered"]);
+    assert!(
+        named_callable_spans(Path::new("reader.pyi"), source)
+            .unwrap()
+            .is_empty()
+    );
     // A local decorator can shadow a perfectly valid import.
     let nested = "from typing import overload\ndef wrapper(overload):\n    @overload\n    def inner(): return 42\n    return inner\n";
     let spans = named_callable_spans(path, nested).unwrap();
@@ -211,6 +216,81 @@ def convert(data): return str(data)
     let spans = named_callable_spans(path, guarded).unwrap();
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].1.start_line, 10);
+    Ok(())
+}
+
+#[test]
+fn python_type_checking_branches_cannot_supply_executable_bodies_or_calls() -> Result<()> {
+    let source = r#"from typing import TYPE_CHECKING as hints
+import typing_extensions as t
+def helper(arg): return arg * 3
+if hints:
+    def convert(arg): return helper(10)
+else:
+    def convert(arg): return helper(arg)
+class Reader:
+    if t.TYPE_CHECKING:
+        def load(self): return helper(20)
+    else:
+        def load(self): return helper(2)
+if not hints:
+    def build(): return helper(3)
+else:
+    def build(): return helper(30)
+"#;
+    let path = Path::new("case.py");
+    let config = get_language_for_ext("py").unwrap();
+    let (index, calls, _) = index_file_with_resolution_inputs(
+        path,
+        source,
+        &source_content_hash(source.as_bytes()),
+        &config,
+        None,
+        None,
+    )?;
+    let spans = named_callable_spans(path, source).unwrap();
+    let mut starts = spans.iter().map(|(_, s)| s.start_line).collect::<Vec<_>>();
+    starts.sort_unstable();
+    assert_eq!(starts, [3, 7, 12, 14]);
+    for line in [5, 10, 16] {
+        assert!(
+            index
+                .occurrences
+                .iter()
+                .any(|o| o.kind == OccurrenceKind::DECLARATION && o.location.start_line == line)
+        );
+        assert!(
+            !index
+                .edges
+                .iter()
+                .any(|e| e.kind == EdgeKind::CALL && e.line == Some(line))
+        );
+        assert!(!calls.iter().any(|c| c.callsite.line == line));
+    }
+    for line in [7, 12, 14] {
+        assert!(
+            index
+                .edges
+                .iter()
+                .any(|e| e.kind == EdgeKind::CALL && e.line == Some(line))
+        );
+        assert!(calls.iter().any(|c| c.callsite.line == line));
+    }
+    // The spelling alone is insufficient. Local names can also shadow imports.
+    for case in [
+        "TYPE_CHECKING = True\nif TYPE_CHECKING:\n    def live(): return 1\n",
+        "from typing import TYPE_CHECKING\nTYPE_CHECKING = True\nif TYPE_CHECKING:\n    def live(): return 2\n",
+        "from typing import TYPE_CHECKING\nclass C:\n    TYPE_CHECKING = True\n    if TYPE_CHECKING:\n        def live(self): return 3\n",
+        "from typing import TYPE_CHECKING\ndef f(TYPE_CHECKING):\n    if TYPE_CHECKING:\n        def live(): return 4\n",
+    ] {
+        assert!(
+            named_callable_spans(path, case)
+                .unwrap()
+                .iter()
+                .any(|(name, _)| *name == "live"),
+            "{case}"
+        );
+    }
     Ok(())
 }
 

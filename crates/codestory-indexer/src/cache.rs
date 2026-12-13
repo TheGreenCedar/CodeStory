@@ -1156,7 +1156,7 @@ mod tests {
             mix_str(&mut previous, config.graph_query);
             mix_optional_str(&mut previous, config.tags_query);
             let prior_revision = match config.language_name {
-                "python" => Some("python-callable-declaration-v2"),
+                "python" => Some("python-callable-declaration-v3"),
                 "rust" => Some("rust-callable-declaration-v4"),
                 language => crate::current_file_extraction_revision(language),
             };

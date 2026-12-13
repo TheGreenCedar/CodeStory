@@ -107,40 +107,56 @@ fn python_language() -> tree_sitter::Language {
     tree_sitter_python::LANGUAGE.into()
 }
 
-pub(crate) const CALLABLE_DECLARATION_REVISION: &str = "python-callable-declaration-v3";
+pub(crate) const CALLABLE_DECLARATION_REVISION: &str = "python-callable-declaration-v4";
 
-/// An overload signature describes the following implementation. Keep its
-/// source available as a declaration, without counting it as another body.
-/// Python puts each decorated function on a separate definition line.
-pub(crate) fn overload_lines(language: &str, tree: &Tree, source: &str) -> HashSet<u32> {
-    let mut lines = HashSet::new();
-    if language != "python" || !source.contains("overload") {
-        return lines;
+pub(crate) fn is_stub(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pyi"))
+}
+
+/// Overloads describe a function. A TYPE_CHECKING block can additionally
+/// contain whole classes and calls that never run.
+#[derive(Default)]
+pub(crate) struct TypingDeclarations {
+    signatures: HashSet<u32>,
+    blocks: Vec<std::ops::RangeInclusive<u32>>,
+}
+
+impl TypingDeclarations {
+    pub(crate) fn is_declaration(&self, line: u32) -> bool {
+        self.signatures.contains(&line) || self.in_type_block(line)
+    }
+
+    pub(crate) fn in_type_block(&self, line: u32) -> bool {
+        self.blocks.iter().any(|block| block.contains(&line))
+    }
+}
+
+pub(crate) fn typing_declarations(language: &str, tree: &Tree, source: &str) -> TypingDeclarations {
+    let mut declarations = TypingDeclarations::default();
+    if language != "python" || !(source.contains("overload") || source.contains("TYPE_CHECKING")) {
+        return declarations;
     }
     let root = tree.root_node();
     let imports = collect_python_imported_module_bindings(root, source);
     let mut aliases = typing_names(&imports, "overload");
-    // A library may register its signatures with a different decorator at
-    // runtime. Only use the type-checking branch for identifying signatures.
     let guards = typing_names(&imports, "TYPE_CHECKING");
-    let mut cursor = root.walk();
-    for node in root.named_children(&mut cursor) {
-        if node.kind() == "if_statement"
-            && let Some(test) = node.child_by_field_name("condition")
-            && test
-                .utf8_text(source.as_bytes())
-                .is_ok_and(|name| guards.contains(name))
-            && let Some(block) = node.child_by_field_name("consequence")
-        {
-            let conditional = collect_python_imported_module_bindings(block, source);
-            aliases.extend(typing_names(&conditional, "overload"));
-        }
-    }
-    if aliases.is_empty() {
-        return lines;
+    if aliases.is_empty() && guards.is_empty() {
+        return declarations;
     }
     walk_tree_nodes(root, &mut |node| {
-        if node.kind() != "decorated_definition" || node.has_error() {
+        if node.kind() == "if_statement"
+            && let Some(block) = type_checking_block(node, &guards, source)
+        {
+            let span = ts_node_graph_span(block);
+            declarations.blocks.push(span.start_line..=span.end_line);
+            // Some modules use a different registration decorator at runtime.
+            if node.parent() == Some(root) {
+                let conditional = collect_python_imported_module_bindings(block, source);
+                aliases.extend(typing_names(&conditional, "overload"));
+            }
+        }
+        if node.kind() != "decorated_definition" || aliases.is_empty() || node.has_error() {
             return;
         }
         let Some(def) = node.child_by_field_name("definition") else {
@@ -162,10 +178,63 @@ pub(crate) fn overload_lines(language: &str, tree: &Tree, source: &str) -> HashS
                     .and_then(|name| name.utf8_text(source.as_bytes()).ok())
                     .is_some_and(|name| aliases.contains(name))
         }) {
-            lines.insert(def.start_position().row as u32 + 1);
+            declarations
+                .signatures
+                .insert(def.start_position().row as u32 + 1);
         }
     });
-    lines
+    declarations
+}
+
+/// Recognize a direct imported guard at module or class scope. An argument
+/// or local assignment can shadow it inside a function.
+fn type_checking_block<'a>(
+    node: TsNode<'a>,
+    guards: &HashSet<String>,
+    source: &str,
+) -> Option<TsNode<'a>> {
+    let test = node.child_by_field_name("condition")?;
+    let negated = test.kind() == "not_operator";
+    let name = if negated {
+        test.child_by_field_name("argument")?
+    } else {
+        test
+    };
+    let guard = name.utf8_text(source.as_bytes()).ok()?;
+    if !guards.contains(guard) || node.has_error() {
+        return None;
+    }
+    let scope = node.parent()?;
+    if scope.kind() != "module" {
+        let class = scope.parent()?;
+        if class.kind() != "class_definition"
+            || enclosing_node_with_kind(class, &["function_definition"]).is_some()
+        {
+            return None;
+        }
+        let binding = guard.split('.').next()?;
+        if collect_python_top_level_binding_names(scope, source).contains(binding) {
+            return None;
+        }
+        let mut cursor = scope.walk();
+        if scope.named_children(&mut cursor).any(|n| {
+            matches!(n.kind(), "import_statement" | "import_from_statement")
+                && python_local_binding_names(n, source)
+                    .iter()
+                    .any(|s| s == binding)
+        }) {
+            return None;
+        }
+    }
+    if negated {
+        let other = node.child_by_field_name("alternative")?;
+        if other.kind() != "else_clause" {
+            return None;
+        }
+        other.child_by_field_name("body")
+    } else {
+        node.child_by_field_name("consequence")
+    }
 }
 
 fn typing_names(imports: &HashMap<String, String>, symbol: &str) -> HashSet<String> {

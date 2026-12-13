@@ -16350,7 +16350,9 @@ fn index_file_with_resolution_inputs(
         collect_declaration_span_overrides(language_config.language_name, &tree, source);
     let native_callable_names =
         native_declarators::callable_names(language_config.language_name, &tree, source);
-    let overloads = languages::python::overload_lines(language_config.language_name, &tree, source);
+    let typing =
+        languages::python::typing_declarations(language_config.language_name, &tree, source);
+    let stub = languages::python::is_stub(path);
 
     let mut variables = Variables::new();
     if let Some(info) = &compilation_info {
@@ -16601,8 +16603,11 @@ fn index_file_with_resolution_inputs(
                 end_col_1 = override_span.end_col;
             }
             if canonical_role == CanonicalNodeRole::Definition
-                && matches!(kind, NodeKind::FUNCTION | NodeKind::METHOD)
-                && overloads.contains(&start_line)
+                && matches!(
+                    kind,
+                    NodeKind::FUNCTION | NodeKind::METHOD | NodeKind::CLASS
+                )
+                && (stub || typing.is_declaration(start_line))
             {
                 canonical_role = CanonicalNodeRole::Declaration;
             }
@@ -17150,7 +17155,7 @@ fn index_file_with_resolution_inputs(
         }
     }
 
-    let resolution_inputs = proof_resolution::collect_call_resolution_inputs(
+    let mut resolution_inputs = proof_resolution::collect_call_resolution_inputs(
         &tree,
         source,
         raw_source_sha256,
@@ -17162,6 +17167,12 @@ fn index_file_with_resolution_inputs(
     );
 
     if language_config.language_name == "python" {
+        result_edges.retain(|edge| {
+            edge.kind != EdgeKind::CALL || !edge.line.is_some_and(|line| typing.in_type_block(line))
+        });
+        resolution_inputs
+            .calls
+            .retain(|call| !typing.in_type_block(call.callsite.line));
         languages::python::apply_callable_declaration_envelopes(&tree, &mut final_nodes);
     } else if language_config.language_name == "rust" {
         languages::rust::apply_callable_declaration_envelopes(&tree, &mut final_nodes);

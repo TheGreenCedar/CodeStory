@@ -127,7 +127,12 @@ fn starting_point<'a>(store: &Store, file: &'a Verified) -> Option<&'a Definitio
     let options = file
         .definitions
         .iter()
-        .filter(|d| is_scope_kind(d.kind) && d.kind != NodeKind::MACRO && safe_label(&d.name))
+        .filter(|d| {
+            !d.declaration_only
+                && is_scope_kind(d.kind)
+                && d.kind != NodeKind::MACRO
+                && safe_label(&d.name)
+        })
         .take(64);
     let ids: Vec<_> = options.clone().map(|d| d.id).collect();
     let calls = store.get_grounding_call_degrees(&ids).ok()?;
@@ -158,6 +163,9 @@ fn first_call(root: &Path, index: &mut Index<'_>, id: NodeId) -> Option<Located>
         .edges;
     edges.iter().find_map(|edge| {
         let (_, callee, _) = index.verified_call(root, edge)?;
-        (safe_label(callee.path()) && safe_label(&callee.definition().name)).then_some(callee)
+        (!callee.definition().declaration_only
+            && safe_label(callee.path())
+            && safe_label(&callee.definition().name))
+        .then_some(callee)
     })
 }

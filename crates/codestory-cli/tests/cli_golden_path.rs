@@ -984,6 +984,82 @@ def clean(item):
 }
 
 #[test]
+fn python_type_checking_does_not_displace_the_runtime_branch() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("case.py"),
+        r#"from typing import TYPE_CHECKING as hints
+def helper(x): return x * 3
+if hints:
+    def convert(x): return helper(10)
+else:
+    def convert(x): return helper(x)
+class Reader:
+    if hints:
+        def load(self): return helper(20)
+    else:
+        @classmethod
+        def load(cls): return helper(2)
+class Writer:
+    def load(self): return helper(42)
+if hints:
+    def main(): ...
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("contract.pyi"), "def main(): ...\n").unwrap();
+    let lookup = |args: &[&str]| run_lookup(root, cache.path(), args);
+    let cold = lookup(&["read", "case.py::convert"]);
+    let check_method = || {
+        for args in [
+            &["read", "case.py::Reader.load"][..],
+            &["find", "--question", "case.Reader.load", "--limit", "1"],
+        ] {
+            let reply = lookup(args);
+            assert!(
+                reply
+                    .find("return helper(2)")
+                    .is_some_and(|at| at < reply.find("return helper(20)").unwrap_or(usize::MAX)),
+                "{reply}"
+            );
+        }
+    };
+    check_method();
+    index_lookup_fixture(root, cache.path());
+    check_method();
+    let method = lookup(&["refs", "case.py::Reader.load"]);
+    assert!(
+        method.contains("case.py:12 Reader.load -> helper"),
+        "{method}"
+    );
+    let found = lookup(&["find", "--question", "case.convert", "--limit", "1"]);
+    let read = lookup(&["read", "case.py::convert"]);
+    for reply in [&cold, &found, &read] {
+        assert!(
+            reply
+                .find("return helper(x)")
+                .is_some_and(|at| at < reply.find("return helper(10)").unwrap_or(usize::MAX)),
+            "{reply}"
+        );
+    }
+    let calls = lookup(&["refs", "case.py::convert"]);
+    assert!(calls.contains("case.py:6 convert -> helper"), "{calls}");
+    let stub = lookup(&["refs", "case.py:4"]);
+    assert!(!stub.contains("convert -> helper"), "{stub}");
+    assert!(lookup(&["read", "case.py:4"]).contains("return helper(10)"));
+    let map = lookup(&["find", "--snapshot"]);
+    assert!(
+        map.contains("case.py:") && !map.contains(" main") && !map.contains(".pyi:"),
+        "{map}"
+    );
+    let main = lookup(&["refs", "main"]);
+    assert!(main.contains("0 definition(s), 2 declaration(s)"), "{main}");
+    assert!(lookup(&["read", "contract.pyi:1"]).contains("def main()"));
+}
+
+#[test]
 fn method_questions_can_find_indirect_tests_after_the_implementation_changes() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();

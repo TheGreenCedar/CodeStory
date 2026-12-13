@@ -3080,7 +3080,10 @@ fn approximate_declaration(
     let (last, owners) = wanted.split_last()?;
     // The first textual Python match may be a typing signature. Reuse the
     // same live declarations as find when there is a unique implementation.
-    if path.ends_with(".py") && text.len() <= SOURCE_SCAN_FILE_BYTES && text.contains("overload") {
+    if path.ends_with(".py")
+        && text.len() <= SOURCE_SCAN_FILE_BYTES
+        && (text.contains("overload") || text.contains("TYPE_CHECKING"))
+    {
         use codestory_indexer::qualified_callable::{CallableOwner, qualified_callable_ranges};
         if let Some(owner) = owners.last() {
             let ranges = qualified_callable_ranges(text, &CallableOwner::PythonClass(owner), last);
