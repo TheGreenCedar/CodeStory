@@ -16,11 +16,12 @@ use codestory_store::{CallableDefinition, CallableDefinitionFile, IndexPublicati
 use codestory_workspace::owned_deletion::OwnedDeletionRoot;
 use codestory_workspace::{ProjectRelativePathResolution, resolve_project_relative_path};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(crate) use codestory_retrieval::callable_index::Hit as CallableHit;
 const MAX_RETURNED_HITS: usize = 50;
+pub(crate) const HELPER_LIMIT: usize = 12;
 const MAX_SOURCE_VERIFICATION_BYTES: u64 = 24 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,12 +130,14 @@ pub(crate) fn query(
     };
     // A short wrapper or test may score above the declaration it uses.
     // Prefer an unambiguous name before applying even a one-result limit.
-    if let Some(i) = single_named_hit(&ranked.hits, question) {
+    let named = single_named_hit(&ranked.hits, question).map(|i| {
         ranked.hits[..=i].rotate_right(1);
-    }
+        ranked.hits[0].node_id
+    });
     let mut remaining_bytes = MAX_SOURCE_VERIFICATION_BYTES;
     let mut files = HashMap::new();
-    for candidate in ranked.hits {
+    let mut candidates = ranked.hits.into_iter();
+    while let Some(candidate) = candidates.next() {
         check_cancel(&cancelled)?;
         if let std::collections::hash_map::Entry::Vacant(entry) = files.entry(candidate.file_id) {
             if candidate.file_bytes >= remaining_bytes {
@@ -147,6 +150,9 @@ pub(crate) fn query(
         if let Some(source) = &files[&candidate.file_id]
             && matches_definition(store, &candidate, source)
         {
+            if Some(candidate.node_id) == named && ranking_limit > 1 {
+                prefer_helper(&candidate, source, candidates.as_mut_slice());
+            }
             outcome.hits.push(candidate);
             if outcome.hits.len() == ranking_limit {
                 break;
@@ -165,8 +171,55 @@ pub(crate) fn short_name(name: &str) -> &str {
     name.rsplit(['.', ':']).next().unwrap_or(name)
 }
 
+pub(crate) fn is_declaration_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '!'
+}
+
+pub(crate) fn call_names(line: &str) -> impl Iterator<Item = &str> {
+    line.split('(')
+        .rev()
+        .skip(1)
+        .filter_map(|s| s.trim_end().rsplit(|c| !is_declaration_char(c)).next())
+        .filter(|name| name.len() >= 3)
+}
+
+/// Reorder the existing candidates only. A spelling in the verified
+/// body is a search clue, never proof of a call or a reason to skip verification.
+fn prefer_helper(target: &CallableHit, source: &VerifiedFile, rest: &mut [CallableHit]) {
+    let body = &source.content[target.start_byte as usize..target.end_byte as usize];
+    let calls: HashSet<_> = body
+        .lines()
+        .flat_map(call_names)
+        .filter(|&word| word != short_name(&target.name))
+        .take(HELPER_LIMIT)
+        .collect();
+    if let Some(i) = rest.iter().position(|hit| {
+        let name = short_name(&hit.name);
+        calls.contains(name)
+            && !is_test(Path::new(&hit.path))
+            && rest
+                .iter()
+                .filter(|other| short_name(&other.name) == name)
+                .count()
+                == 1
+    }) {
+        rest[..=i].rotate_right(1);
+    }
+}
+
 pub(crate) fn word_boundary(c: char) -> bool {
     !c.is_alphanumeric() && c != '_'
+}
+
+pub(crate) fn is_test(path: &Path) -> bool {
+    codestory_store::FileRole::classify_path(path) == codestory_store::FileRole::Test
+}
+
+pub(crate) fn matches_name(path: &Path, name: &str, words: &HashSet<&str>) -> bool {
+    words.contains(name)
+        || (words.iter().any(|term| {
+            term.contains('_') && name.strip_suffix(term).is_some_and(|s| s.ends_with('_'))
+        }) && !is_test(path))
 }
 
 pub(crate) fn literal_names(question: &str) -> impl Iterator<Item = &str> {
@@ -190,21 +243,27 @@ pub(crate) fn literal_names(question: &str) -> impl Iterator<Item = &str> {
 pub(crate) fn single_named_hit(hits: &[CallableHit], question: &str) -> Option<usize> {
     // A word in a description may also name an unrelated function.
     // Only promote it when the leading result corroborates the name.
-    let mut words = literal_names(question).collect::<std::collections::HashSet<_>>();
+    let mut words = literal_names(question).collect::<HashSet<_>>();
     if words.is_empty() {
         let first = hits.first()?;
         let name = short_name(&first.name);
-        let test = codestory_store::FileRole::classify_path(Path::new(&first.path))
-            == codestory_store::FileRole::Test;
+        let test = is_test(Path::new(&first.path));
         words.extend(question.split(word_boundary).filter(|word| {
             !word.is_empty()
                 && (*word == name || (test && name.split('_').any(|part| part == *word)))
         }));
     }
-    let mut matching = hits
-        .iter()
-        .enumerate()
-        .filter(|(_, hit)| words.contains(short_name(&hit.name)));
+    // A full spelling wins over a suffix, even in a test. Without one,
+    // use the same identifier boundaries as a lookup before indexing.
+    let exact = hits.iter().any(|hit| words.contains(short_name(&hit.name)));
+    let mut matching = hits.iter().enumerate().filter(|(_, hit)| {
+        let name = short_name(&hit.name);
+        if exact {
+            words.contains(name)
+        } else {
+            matches_name(Path::new(&hit.path), name, &words)
+        }
+    });
     let (index, _) = matching.next()?;
     matching.next().is_none().then_some(index)
 }

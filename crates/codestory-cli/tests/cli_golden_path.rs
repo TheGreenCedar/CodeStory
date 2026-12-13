@@ -610,6 +610,81 @@ fn long_secondary_paths_do_not_split_a_first_body_that_fits_half_the_reply() {
 }
 
 #[test]
+fn an_index_keeps_the_named_implementation_and_its_helper_ahead_of_test_mentions() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("prices.py"),
+        "def invoice_balance_due(order):\n    return order.pending_balance()\n\ndef invoice_credit_limit(order):\n    return order.limit\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("account.py"),
+        "class Account:\n    def pending_balance(self):\n        return self.owed\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("test_credit_limit.py"),
+        "class FakeAccount:\n    def invoice_credit_limit(self):\n        return 0\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("terms.py"),
+        "def standard_payment_term():\n    return 30\n\ndef express_payment_term():\n    return 10\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("test_prices.py"),
+        (0..5)
+            .map(|n| format!("def test_invoice_balance_due_{n}(registry, order):\n    assert registry['balance_due'](order) == {n}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let lookup = |question: &str, limit: &str| {
+        run_lookup(
+            root,
+            cache.path(),
+            &["find", "--question", question, "--limit", limit],
+        )
+    };
+    let question = "Show balance_due and its tests";
+    let cold = lookup(question, "3");
+    assert!(cold.contains("def pending_balance("), "{cold}");
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    let indexed = lookup(question, "3");
+    assert!(indexed.starts_with("1. prices.py:"), "{indexed}");
+    assert!(
+        indexed.contains("def pending_balance(") && indexed.contains("def test_"),
+        "{indexed}"
+    );
+    assert!(
+        !indexed.contains(" -> Account.pending_balance"),
+        "{indexed}"
+    );
+    let short = lookup("Show credit_limit and its tests", "1");
+    assert!(
+        short.matches("1. prices.py:").count() == 1 && short.contains("return order.limit"),
+        "{short}"
+    );
+    let choices = lookup("Show payment_term", "6");
+    assert!(
+        choices.matches("1. ").count() == 1
+            && choices.contains("def standard_payment_term(")
+            && choices.contains("def express_payment_term(")
+            && !choices.contains("no matches"),
+        "{choices}"
+    );
+    fs::write(root.join("account.py"), "class Account:\n    pass\n").unwrap();
+    let changed = lookup(question, "3");
+    assert!(!changed.contains("self.owed"), "{changed}");
+}
+
+#[test]
 fn investigation_follows_a_moved_implementation_before_refresh() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();

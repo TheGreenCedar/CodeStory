@@ -24,6 +24,7 @@
 //! or writes: the store is opened observationally and a missing or unreadable
 //! publication degrades the reply to text only.
 
+use crate::callable_search::is_declaration_char;
 use codestory_contracts::api::ApiError;
 use codestory_contracts::graph::{
     Edge, EdgeKind, NodeId, NodeKind, OccurrenceKind, ResolutionCertainty, TrailCallerScope,
@@ -3135,10 +3136,6 @@ fn declaration_line(lines: &[&str], word: &str, from: usize) -> Option<usize> {
         })
         .or_else(|| mentions().next())
         .map(|(at, _)| at)
-}
-
-fn is_declaration_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_' || ch == '!'
 }
 
 fn is_declaration_word(token: &str) -> bool {

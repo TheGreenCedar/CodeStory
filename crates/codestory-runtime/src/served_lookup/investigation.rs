@@ -1,6 +1,8 @@
-use super::source_candidates::{Focus, is_test};
+use super::source_candidates::Focus;
 use super::*;
-use crate::callable_search::{self, CallableCoverage, literal_names, short_name, word_boundary};
+use crate::callable_search::{
+    self, CallableCoverage, is_test, literal_names, short_name, word_boundary,
+};
 use std::ops::Range;
 
 const MAX_RESULTS: usize = 20;
@@ -20,7 +22,7 @@ fn changed_targets<'a>(
         words.extend(question.split(word_boundary).filter(|s| s.len() >= 3));
     }
     let requested = |path: &str, name: &str| {
-        super::source_candidates::matches_name(Path::new(path), short_name(name), &words)
+        callable_search::matches_name(Path::new(path), short_name(name), &words)
     };
     if result
         .hits
@@ -63,6 +65,7 @@ pub fn find_implementations(
     );
     let remaining_hits = limit - explicit.locations;
     let mut remaining_bytes = max_bytes;
+    let mut named_missing = false;
     let (mut reply, live_query) = with_pinned_index(storage_path, |store| {
         let mut index = store.map(|s| Index::scoped(s, scope.as_ref()));
         let mut supplemental = None;
@@ -205,17 +208,25 @@ pub fn find_implementations(
                     && (word.contains('_') || word.chars().skip(1).any(char::is_uppercase))
             })
             .collect();
-        let named_missing = !named.is_empty()
+        let named_hit = callable_search::single_named_hit(&result.hits, question);
+        let no_literal = !named.is_empty()
             && named.iter().all(|term| {
                 result
                     .absent_terms
                     .iter()
                     .any(|absent| term.eq_ignore_ascii_case(absent))
             });
-        // A changed definition can fall out of the verified set while a
-        // generic match still survives. Look for the requested name in live
-        // source before settling for that weaker result.
-        if !named_missing && let Some(changed) = changed_targets(&result, question) {
+        // A suffix may identify a definition even though the literal term
+        // has no posting. Start the existing live lookup at that file.
+        let preferred = if no_literal {
+            named_hit.map(|i| {
+                let hit = &result.hits[i];
+                vec![(hit.path.as_str(), short_name(&hit.name))]
+            })
+        } else {
+            changed_targets(&result, question)
+        };
+        if let Some(files) = preferred {
             let live = super::source_candidates::live_candidates(
                 root,
                 question,
@@ -223,12 +234,15 @@ pub fn find_implementations(
                 limit,
                 body_lines,
                 max_bytes,
-                Focus::Changed(&changed),
+                Focus::Preferred(&files),
             )?;
             if live.named || result.hits.is_empty() {
-                return Ok((lookup_reply(live.text, max_bytes, None, &[]), None));
+                let mut reply = lookup_reply(live.text, max_bytes, Some(&index), &[]);
+                reply.refresh_recommended |= result.refresh_recommended;
+                return Ok((reply, None));
             }
         }
+        named_missing = no_literal && named_hit.is_none();
         let mut out = String::new();
         if named_missing {
             let _ = writeln!(
@@ -242,7 +256,6 @@ pub fn find_implementations(
         let mut first_source = None;
         let line_budget = body_lines.unwrap_or(0);
         let mut remaining = line_budget.div_ceil(3);
-        let exact = callable_search::single_named_hit(&result.hits, question);
         let mut whole_first = None;
         let mut stale = result.rejected.len();
         for (position, hit) in result.hits.iter().enumerate() {
@@ -275,7 +288,7 @@ pub fn find_implementations(
             // unless the question identifies one specific declaration.
             let slots = result.hits.len() + 1 - roots.len();
             let share =
-                if roots.len() == 1 && (exact == Some(position) || required <= remaining / 2) {
+                if roots.len() == 1 && (named_hit == Some(position) || required <= remaining / 2) {
                     remaining
                 } else {
                     remaining.div_ceil(slots)
@@ -372,7 +385,7 @@ pub fn find_implementations(
         // Base the cutoff on the requested budget. The actual allocation
         // below still pays for every heading, even long unrelated paths.
         let protect_first = whole_first
-            .is_some_and(|i| exact == Some(i) || max_bytes == 0 || demand[0] <= max_bytes / 2);
+            .is_some_and(|i| named_hit == Some(i) || max_bytes == 0 || demand[0] <= max_bytes / 2);
         let limits = excerpt_limits(space, demand, excerpts.len(), protect_first);
         let start = out.len();
         let mut shown = 0;
@@ -408,7 +421,12 @@ pub fn find_implementations(
             remaining_bytes,
             focus,
         )?;
-        reply.text = bound_reply(format!("{}{}", reply.text, live.text), remaining_bytes, &[]);
+        // A live definition supersedes a list matching only other words.
+        reply.text = if named_missing && live.named {
+            live.text
+        } else {
+            bound_reply(format!("{}{}", reply.text, live.text), remaining_bytes, &[])
+        };
     }
     if !explicit.text.is_empty() {
         reply.text.insert_str(0, &explicit.text);

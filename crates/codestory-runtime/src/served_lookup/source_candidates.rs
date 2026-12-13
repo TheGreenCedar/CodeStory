@@ -1,6 +1,7 @@
 //! Bounded text evidence for focused questions when a callable cannot be verified.
 
 use super::*;
+use crate::callable_search::{HELPER_LIMIT, call_names, is_test, matches_name};
 
 const ENTRY_LIMIT: usize = 4_096;
 const FILE_LIMIT: usize = 384;
@@ -9,7 +10,6 @@ type TermMask = u128;
 const TERM_LIMIT: usize = TermMask::BITS as usize;
 const NAME_LIMIT: usize = 20;
 const PARSE_LIMIT: usize = 8;
-const HELPER_LIMIT: usize = 12;
 const WINDOWS_PER_FILE: usize = 4;
 const RADIUS: usize = 2;
 
@@ -38,7 +38,7 @@ pub(super) struct LiveCandidates {
 
 pub(super) enum Focus<'a> {
     Question,
-    Changed(&'a [(&'a str, &'a str)]),
+    Preferred(&'a [(&'a str, &'a str)]),
     /// A declaration has already been shown. Look for the remaining
     /// names and possible helpers, without starting a second prose search.
     Related(HashSet<String>),
@@ -63,20 +63,22 @@ pub(super) fn live_candidates(
     max_bytes: usize,
     focus: Focus<'_>,
 ) -> Result<LiveCandidates, ApiError> {
-    let (changed, related) = match focus {
+    let (preferred, related) = match focus {
         Focus::Question => (&[][..], None),
-        Focus::Changed(files) => (files, None),
+        Focus::Preferred(files) => (files, None),
         Focus::Related(helpers) => (&[][..], Some(helpers)),
     };
     let terms = question_terms(question);
     let mut out = String::from("Live text candidates. Call relationships unavailable here.\n");
-    // A quoted identifier or an old declaration name can be meaningful
-    // even if it is also a common word we drop from prose.
-    let names: HashSet<_> = crate::callable_search::literal_names(question)
-        .chain(changed.iter().map(|&(_, name)| name))
+    // A suggested path doesn't change the requested name. Expanding a
+    // suffix into an exact name would also promote same-named test doubles.
+    let mut names: HashSet<_> = crate::callable_search::literal_names(question)
         .filter(|s| s.len() >= 2)
         .take(NAME_LIMIT)
         .collect();
+    if names.is_empty() {
+        names.extend(preferred.iter().map(|&(_, name)| name).take(NAME_LIMIT));
+    }
     if terms.is_empty() && names.is_empty() {
         out.push_str("No searchable terms in the question. Try an exact name or path.\n");
         return Ok(LiveCandidates {
@@ -95,7 +97,7 @@ pub(super) fn live_candidates(
         direct,
         skipped,
         limited,
-    } = scan_sources(root, &canonical_root, file_globs, changed, path_terms)?;
+    } = scan_sources(root, &canonical_root, file_globs, preferred, path_terms)?;
     let read = files.len();
     let ranked = rank_windows(root, &mut files, direct, &names, &terms, related);
     let mut storage = Vec::new();
@@ -173,7 +175,7 @@ fn scan_sources(
     root: &Path,
     canonical_root: &Path,
     file_globs: &[String],
-    changed: &[(&str, &str)],
+    priority_files: &[(&str, &str)],
     path_terms: Option<&HashMap<String, TermMask>>,
 ) -> Result<Scan, ApiError> {
     // Count visited directories as well as files so a sparse glob also has
@@ -186,10 +188,10 @@ fn scan_sources(
     let mut bytes = 0;
     let mut skipped = 0;
     let mut limited = false;
-    // Try the previous location first even beyond the normal walk limit.
+    // Try candidate locations first even beyond the normal walk limit.
     // Admit it under exactly the same project, ignore, size and glob rules.
     let mut preferred = HashSet::new();
-    for &(path, _) in changed {
+    for &(path, _) in priority_files {
         if preferred.len() == PARSE_LIMIT || !preferred.insert(path) {
             continue;
         }
@@ -362,17 +364,6 @@ fn implementation_file(path: &Path) -> bool {
         )
 }
 
-pub(super) fn is_test(path: &Path) -> bool {
-    codestory_store::FileRole::classify_path(path) == codestory_store::FileRole::Test
-}
-
-pub(super) fn matches_name(path: &Path, name: &str, words: &HashSet<&str>) -> bool {
-    words.contains(name)
-        || (words.iter().any(|term| {
-            term.contains('_') && name.strip_suffix(term).is_some_and(|s| s.ends_with('_'))
-        }) && !is_test(path))
-}
-
 impl CandidateFile {
     fn new(path: PathBuf, text: String) -> Self {
         Self {
@@ -432,13 +423,8 @@ pub(super) fn add_helpers<'a>(
     // contain parentheses, but are not calls to another implementation.
     let locals: HashSet<_> = body.clone().filter_map(declaration_name).collect();
     helpers.extend(
-        body.flat_map(|line| line.split('(').rev().skip(1))
-            .filter_map(|s| {
-                s.trim_end()
-                    .rsplit(|c: char| !is_declaration_char(c))
-                    .next()
-            })
-            .filter(|n| n.len() >= 3 && *n != name && !locals.contains(n))
+        body.flat_map(call_names)
+            .filter(|n| *n != name && !locals.contains(n))
             .take(HELPER_LIMIT - helpers.len())
             .map(str::to_owned),
     );
