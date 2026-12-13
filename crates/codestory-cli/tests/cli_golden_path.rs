@@ -639,6 +639,113 @@ fn investigation_follows_a_moved_implementation_before_refresh() {
 }
 
 #[test]
+fn investigation_reads_python_modules_without_guessing_a_receiver() {
+    let project = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir_all(root.join("src/orders")).unwrap();
+    let module = root.join("src/orders/__init__.py");
+    fs::write(&module, "def submit():\n    return 'original'\n").unwrap();
+    fs::write(
+        root.join("orders.py"),
+        "class Draft:\n    def submit(self): return 'method'\n\ndef outer():\n    def submit(): return 'nested'\n",
+    )
+    .unwrap();
+    let ask = |text: &str, extra: &[&str]| {
+        let mut args = vec!["find", "--question", text, "--limit", "1"];
+        args.extend(extra);
+        run_lookup(root, cache.path(), &args)
+    };
+    let request = "Add submit_all to orders.submit. Show the existing implementation.";
+    let cold = ask(request, &[]);
+    assert!(
+        cold.contains("src/orders/__init__.py:1-2 (qualified declaration)")
+            && cold.contains("return 'original'"),
+        "{cold}"
+    );
+    run_cli_json(
+        root,
+        cache.path(),
+        &["index", "--core-only", "--format", "json"],
+    );
+    fs::write(
+        &module,
+        "@traced\nasync def submit():\n    return 'current'\n",
+    )
+    .unwrap();
+    let changed = ask(request, &[]);
+    assert!(
+        changed.contains("return 'current'")
+            && !changed.contains("return 'original'")
+            && !changed.contains("return 'method'"),
+        "{changed}"
+    );
+    assert!(!ask(request, &["--file-glob", "orders.py"]).contains("return 'current'"));
+    fs::write(
+        &module,
+        "def submit():\n    def local(): return 0\n    return dispatch_one(local)\n",
+    )
+    .unwrap();
+    fs::write(root.join("worker.py"), "def dispatch_one(): return 5\n").unwrap();
+    fs::write(root.join("guide.md"), "Submit all orders.\n").unwrap();
+    let combined = |state: &Path| {
+        run_lookup(
+            root,
+            state,
+            &["find", "--question", request, "--max-bytes", "1600"],
+        )
+    };
+    let cold = tempdir().unwrap();
+    for state in [cold.path(), cache.path()] {
+        let reply = combined(state);
+        assert_eq!(reply.matches("def submit()").count(), 1, "{reply}");
+        assert_eq!(reply.matches("def local()").count(), 1, "{reply}");
+        assert!(
+            reply.contains("def dispatch_one()") && !reply.contains("guide.md"),
+            "{reply}"
+        );
+        assert!(reply.len() <= 1600);
+    }
+    fs::write(root.join("batch.py"), "def submit_all(): return 42\n").unwrap();
+    for state in [cold.path(), cache.path()] {
+        let reply = combined(state);
+        assert!(
+            reply.contains("def submit_all()") && reply.contains("def submit()"),
+            "{reply}"
+        );
+    }
+    fs::write(root.join(".ignore"), "src/orders/__init__.py\n").unwrap();
+    assert!(!ask(request, &[]).contains("return dispatch_one()"));
+    fs::write(root.join(".ignore"), "").unwrap();
+    fs::write(root.join("orders.py"), "def submit(): return 'ambiguous'\n").unwrap();
+    assert!(!ask(request, &[]).contains("(qualified declaration)"));
+    fs::write(
+        root.join("src/orders/batch.py"),
+        "class _Queue:\n    def flush(self): return 13\n\ndef flush(): return 15\n",
+    )
+    .unwrap();
+    let free = ask("Explain orders.batch.flush", &[]);
+    assert!(
+        free.contains("return 15") && !free.contains("return 13"),
+        "{free}"
+    );
+    let method = ask("Explain orders.batch._Queue.flush", &[]);
+    assert!(
+        method.contains("return 13") && !method.contains("return 15"),
+        "{method}"
+    );
+    assert!(!ask("Inspect missing.flush", &[]).contains("(qualified declaration)"));
+    let dotted = ask(
+        "See example.net or object.value for orders.batch.flush",
+        &[],
+    );
+    assert!(
+        dotted.contains("qualified declaration") && dotted.contains("return 15"),
+        "{dotted}"
+    );
+}
+
+#[test]
 fn investigation_reads_the_requested_owner_when_the_method_name_is_common() {
     let project = tempdir().unwrap();
     let cache = tempdir().unwrap();

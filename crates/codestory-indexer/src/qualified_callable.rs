@@ -8,12 +8,17 @@ pub enum CallableOwner<'a> {
     GoPointer(&'a str),
     RustImpl(&'a str),
     PythonClass(&'a str),
+    /// The caller has already checked the file against the named module.
+    PythonModule(&'a str),
 }
 
 impl CallableOwner<'_> {
     pub fn name(&self) -> &str {
         match self {
-            Self::GoPointer(name) | Self::RustImpl(name) | Self::PythonClass(name) => name,
+            Self::GoPointer(name)
+            | Self::RustImpl(name)
+            | Self::PythonClass(name)
+            | Self::PythonModule(name) => name,
         }
     }
 
@@ -21,7 +26,7 @@ impl CallableOwner<'_> {
         match self {
             Self::GoPointer(_) => "go",
             Self::RustImpl(_) => "rs",
-            Self::PythonClass(_) => "py",
+            Self::PythonClass(_) | Self::PythonModule(_) => "py",
         }
     }
 }
@@ -77,15 +82,12 @@ pub fn qualified_callable_ranges(
             }
             CallableOwner::PythonClass(owner) if node.kind() == "function_definition" => {
                 enclosing(node, "class_definition").is_some_and(|class| {
-                    let module_level = class.parent().is_some_and(|parent| {
-                        parent.kind() == "module"
-                            || (parent.kind() == "decorated_definition"
-                                && parent
-                                    .parent()
-                                    .is_some_and(|module| module.kind() == "module"))
-                    });
-                    module_level && matches_text(class.child_by_field_name("name"), owner)
+                    enclosing(class, "module").is_some()
+                        && matches_text(class.child_by_field_name("name"), owner)
                 })
+            }
+            CallableOwner::PythonModule(_) if node.kind() == "function_definition" => {
+                enclosing(node, "module").is_some()
             }
             _ => false,
         };

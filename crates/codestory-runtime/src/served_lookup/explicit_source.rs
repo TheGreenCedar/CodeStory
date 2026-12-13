@@ -50,7 +50,7 @@ impl Origin {
 impl ExplicitReply {
     // A qualified name already has a source range. Searching again for
     // just the member would add unrelated methods with the same name.
-    pub(super) fn answered_names(&self, question: &str) -> Option<BTreeSet<String>> {
+    pub(super) fn answered_names(&self, question: &str) -> Option<(BTreeSet<String>, String)> {
         let mut remaining = question.to_owned();
         let mut names = BTreeSet::new();
         for location in &self.targets {
@@ -60,14 +60,36 @@ impl ExplicitReply {
                 names.insert(format!("{}.{}", name.owner.name(), name.member));
             }
         }
-        (!names.is_empty()
-            && crate::callable_search::literal_names(&remaining)
-                .next()
-                .is_none()
-            && cited_tokens(&remaining)
+        if names.is_empty()
+            || cited_tokens(&remaining)
                 .iter()
-                .all(|(s, _)| s.trim().is_empty()))
-        .then_some(names)
+                .any(|(s, _)| !s.trim().is_empty() && !identifier(s))
+        {
+            return None;
+        }
+        let additional = crate::callable_search::literal_names(&remaining)
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some((names, additional))
+    }
+
+    pub(super) fn helpers(&self) -> HashSet<String> {
+        let mut helpers = HashSet::new();
+        for location in &self.targets {
+            if let Origin::Declaration { spelling, .. } = &location.origin {
+                let body = location
+                    .text
+                    .lines()
+                    .take(*location.lines.end() as usize)
+                    .skip(*location.lines.start() as usize - 1);
+                source_candidates::add_helpers(
+                    &mut helpers,
+                    crate::callable_search::short_name(spelling),
+                    body,
+                );
+            }
+        }
+        helpers
     }
 
     /// Ranking on a supplied path mostly rediscovers the file. Keep any
@@ -124,8 +146,9 @@ impl ExplicitReply {
                 if !roots.contains(&id) {
                     roots.push(id);
                 }
-            } else if location.lines.start() == location.lines.end() && self.bodies.remaining > 0 {
-                // Ambiguous index positions still have useful current source.
+            } else if matches!(location.origin, Origin::Line) && self.bodies.remaining > 0 {
+                // Only a supplied line needs context. A one-line declaration
+                // is complete and its neighbours can belong to other owners.
                 self.bodies.live_selection(
                     out,
                     &location.path,
@@ -182,10 +205,12 @@ pub(super) fn render(
         }
         if let Some(location) = explicit_path(root, scope, literal) {
             locations.push(location);
-        } else if names.len() < MAX_LOCATIONS
-            && let Some(name) = qualified_name(literal)
+        } else if let Some(name) = qualified_name(literal)
             && (quoted
-                || matches!(name.owner, CallableOwner::PythonClass(_)) && name.module.is_none())
+                || matches!(
+                    name.owner,
+                    CallableOwner::PythonClass(_) | CallableOwner::PythonModule(_)
+                ))
         {
             names.push(name);
         }
@@ -425,7 +450,7 @@ struct QualifiedName<'a> {
     spelling: &'a str,
     owner: CallableOwner<'a>,
     member: &'a str,
-    module: Option<Vec<&'a str>>,
+    module: Option<&'a str>,
 }
 
 fn identifier(s: &str) -> bool {
@@ -453,25 +478,28 @@ fn qualified_name(text: &str) -> Option<QualifiedName<'_>> {
             module: None,
         });
     }
-    let mut module = text.split('.').collect::<Vec<_>>();
-    if !(2..=7).contains(&module.len()) || !module.iter().copied().all(identifier) {
+    let (qualifier, member) = text.rsplit_once('.')?;
+    if qualifier.split('.').count() > 6 || !text.split('.').all(identifier) {
         return None;
     }
-    let member = module.pop()?;
-    let class = module.pop()?;
-    // With no module path, only a class-style spelling justifies discovery.
-    // A filename or an arbitrary receiver.member is not enough.
-    if module.is_empty()
-        && !(class.starts_with(char::is_uppercase) && class.contains(char::is_lowercase))
-    {
-        return None;
-    }
-    let owner = CallableOwner::PythonClass(class);
+    // Only an unqualified class-style name justifies a repository walk.
+    // Other dotted names must be supported by a matching module path.
+    let (owner, module) = match qualifier.rsplit_once('.') {
+        Some((module, class)) => (CallableOwner::PythonClass(class), Some(module)),
+        None if qualifier
+            .trim_start_matches('_')
+            .starts_with(char::is_uppercase)
+            && qualifier.contains(char::is_lowercase) =>
+        {
+            (CallableOwner::PythonClass(qualifier), None)
+        }
+        None => (CallableOwner::PythonModule(qualifier), Some(qualifier)),
+    };
     Some(QualifiedName {
         spelling: text,
         owner,
         member,
-        module: (!module.is_empty()).then_some(module),
+        module,
     })
 }
 
@@ -482,16 +510,48 @@ fn qualified_locations(
 ) -> Vec<Location> {
     let mut found = names.iter().map(|_| Vec::new()).collect::<Vec<_>>();
     let mut discovery = Vec::new();
-    for (i, name) in names.iter().enumerate() {
-        if let Some(module) = &name.module {
-            let module = module.join("/");
-            for path in [format!("{module}.py"), format!("{module}/__init__.py")] {
-                if let Some((relative, text)) = read_path(root, scope, &path, FILE_BYTES) {
-                    record_declarations(&mut found[i], &relative, &text, name);
+    let mut resolved = 0;
+    let mut parsed = 0;
+    'names: for (i, name) in names.iter().enumerate() {
+        if resolved + discovery.len() == MAX_LOCATIONS {
+            break;
+        }
+        // pkg.queue.run can be a function in pkg/queue.py or a method on
+        // class queue in pkg.py. Require a single declaration across both.
+        let alternate = match name.owner {
+            CallableOwner::PythonClass(class) => Some(QualifiedName {
+                owner: CallableOwner::PythonModule(class),
+                module: name.spelling.rsplit_once('.').map(|(path, _)| path),
+                ..*name
+            }),
+            _ => None,
+        };
+        for candidate in std::iter::once(name).chain(&alternate) {
+            let Some(module) = candidate.module else {
+                continue;
+            };
+            let module = module.replace('.', "/");
+            for prefix in ["", "src/"] {
+                for suffix in [".py", "/__init__.py"] {
+                    let path = format!("{prefix}{module}{suffix}");
+                    let Some((path, text)) = read_path(root, scope, &path, FILE_BYTES) else {
+                        continue;
+                    };
+                    if parsed == NAME_PARSE_FILES {
+                        found[i].clear();
+                        break 'names;
+                    }
+                    parsed += 1;
+                    if text.contains(name.member) {
+                        record_declarations(&mut found[i], &path, &text, candidate);
+                    }
                 }
             }
-        } else {
+        }
+        if name.module.is_none() {
             discovery.push(i);
+        } else if found[i].len() == 1 {
+            resolved += 1;
         }
     }
     let limited =

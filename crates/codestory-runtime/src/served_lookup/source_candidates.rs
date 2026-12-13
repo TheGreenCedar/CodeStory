@@ -37,6 +37,14 @@ pub(super) struct LiveCandidates {
     pub named: bool,
 }
 
+pub(super) enum Focus<'a> {
+    Question,
+    Changed(&'a [(&'a str, &'a str)]),
+    /// A declaration has already been shown. Look for the remaining
+    /// names and possible helpers, without starting a second prose search.
+    Related(HashSet<String>),
+}
+
 struct Scan {
     files: Vec<CandidateFile>,
     direct: usize,
@@ -54,8 +62,13 @@ pub(super) fn live_candidates(
     limit: usize,
     body_lines: Option<usize>,
     max_bytes: usize,
-    changed: &[(&str, &str)],
+    focus: Focus<'_>,
 ) -> Result<LiveCandidates, ApiError> {
+    let (changed, related) = match focus {
+        Focus::Question => (&[][..], None),
+        Focus::Changed(files) => (files, None),
+        Focus::Related(helpers) => (&[][..], Some(helpers)),
+    };
     let terms = question_terms(question);
     let mut out = String::from("Live text candidates. Call relationships unavailable here.\n");
     // A quoted identifier or an old declaration name can be meaningful
@@ -85,7 +98,7 @@ pub(super) fn live_candidates(
         limited,
     } = scan_sources(root, &canonical_root, file_globs, changed, path_terms)?;
     let read = files.len();
-    let ranked = rank_windows(root, &mut files, direct, &names, &terms);
+    let ranked = rank_windows(root, &mut files, direct, &names, &terms, related);
     let mut storage = Vec::new();
     let mut excerpts = String::new();
     let mut follow_up = None;
@@ -258,12 +271,13 @@ fn rank_windows<'a>(
     direct: usize,
     names: &HashSet<&str>,
     terms: &HashMap<String, TermMask>,
+    related: Option<HashSet<String>>,
 ) -> Vec<(&'a CandidateFile, &'a Window)> {
     let mut frequency = [0usize; TERM_LIMIT];
     // One bounded set of bytes supplies both the requested definition and
     // the helpers it now mentions, independent of directory traversal order.
-    let mut helpers = HashSet::new();
-    let mut focused = false;
+    let mut focused = related.is_some();
+    let mut helpers = related.unwrap_or_default();
     if !names.is_empty() {
         let mut candidates = files
             .iter_mut()
@@ -276,7 +290,7 @@ fn rank_windows<'a>(
         }
         // A proposed name in a comment isn't a second definition. If
         // we couldn't check all candidates, keep the other clues too.
-        focused = (names.len() == 1 && definitions > 0)
+        focused |= (names.len() == 1 && definitions > 0)
             || (definitions == 1 && candidates.next().is_none());
     }
     for file in files.iter_mut() {
@@ -392,28 +406,39 @@ impl CandidateFile {
                 exact: 0,
                 nearby: 0,
             });
-            // These are leads from the new text, never resolved calls.
             let body = self
                 .text
                 .lines()
                 .take(end)
                 .skip(span.body_start_line as usize - 1);
-            helpers.extend(
-                body.flat_map(|line| line.split('(').rev().skip(1))
-                    .filter_map(|s| {
-                        s.trim_end()
-                            .rsplit(|c: char| !is_declaration_char(c))
-                            .next()
-                    })
-                    .filter(|n| n.len() >= 3 && *n != name)
-                    .take(HELPER_LIMIT - helpers.len())
-                    .map(str::to_owned),
-            );
+            add_helpers(helpers, name, body);
             if self.windows.len() == WINDOWS_PER_FILE {
                 break;
             }
         }
     }
+}
+
+/// These are leads from the live text, never resolved calls.
+pub(super) fn add_helpers<'a>(
+    helpers: &mut HashSet<String>,
+    name: &str,
+    body: impl Iterator<Item = &'a str> + Clone,
+) {
+    // Local declarations are already visible. Their signatures also
+    // contain parentheses, but are not calls to another implementation.
+    let locals: HashSet<_> = body.clone().filter_map(declaration_name).collect();
+    helpers.extend(
+        body.flat_map(|line| line.split('(').rev().skip(1))
+            .filter_map(|s| {
+                s.trim_end()
+                    .rsplit(|c: char| !is_declaration_char(c))
+                    .next()
+            })
+            .filter(|n| n.len() >= 3 && *n != name && !locals.contains(n))
+            .take(HELPER_LIMIT - helpers.len())
+            .map(str::to_owned),
+    );
 }
 
 // Once a definition is located, use the rest of the scan for likely
@@ -665,9 +690,17 @@ mod tests {
         )
         .unwrap();
         let lookup = |lines| {
-            live_candidates(root, "where is active_limit?", &[], 1, lines, 7_500, &[])
-                .unwrap()
-                .text
+            live_candidates(
+                root,
+                "where is active_limit?",
+                &[],
+                1,
+                lines,
+                7_500,
+                Focus::Question,
+            )
+            .unwrap()
+            .text
         };
         let full = lookup(Some(10));
         assert!(full.contains("1. policy.py:1-6"), "{full}");
@@ -678,9 +711,17 @@ mod tests {
         assert!(!lookup(None).contains("def active_limit"));
 
         std::fs::write(root.join("example.py"), "def cap(): pass\n").unwrap();
-        let prose = live_candidates(root, "what sets a cap?", &[], 1, Some(10), 7500, &[])
-            .unwrap()
-            .text;
+        let prose = live_candidates(
+            root,
+            "what sets a cap?",
+            &[],
+            1,
+            Some(10),
+            7500,
+            Focus::Question,
+        )
+        .unwrap()
+        .text;
         assert!(prose.contains("active_limit.md"), "{prose}");
     }
 
@@ -701,7 +742,7 @@ mod tests {
             1,
             Some(10),
             7500,
-            &[],
+            Focus::Question,
         )
         .unwrap();
         assert!(
@@ -716,8 +757,16 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
         std::fs::write(root.join("state.py"), "def set(n):\n    return apply(n)\n").unwrap();
-        let reply =
-            live_candidates(root, "What does `set` do?", &[], 1, Some(8), 7500, &[]).unwrap();
+        let reply = live_candidates(
+            root,
+            "What does `set` do?",
+            &[],
+            1,
+            Some(8),
+            7500,
+            Focus::Question,
+        )
+        .unwrap();
         assert!(reply.text.contains("return apply(n)"), "{}", reply.text);
 
         // Issue reports commonly quote values. They need not be functions.
@@ -734,7 +783,7 @@ mod tests {
             1,
             Some(8),
             7500,
-            &[],
+            Focus::Question,
         )
         .unwrap();
         assert!(
@@ -749,7 +798,7 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
         let lookup = |q, limit| {
-            live_candidates(root, q, &[], limit, Some(60), 7500, &[])
+            live_candidates(root, q, &[], limit, Some(60), 7500, Focus::Question)
                 .unwrap()
                 .text
         };
@@ -799,7 +848,7 @@ mod tests {
         )
         .unwrap();
         let report = "Please report problems with the latest release including operating system version, build type, dependencies, steps, current behavior, expected result, previous attempts, logs, environment, and additional context. Writing fails during buffer.flush_journal() in storage.rs";
-        let reply = live_candidates(root, report, &[], 1, Some(10), 6000, &[]).unwrap();
+        let reply = live_candidates(root, report, &[], 1, Some(10), 6000, Focus::Question).unwrap();
         assert!(
             reply.text.contains("buffer.flush_journal()"),
             "{}",
@@ -826,7 +875,7 @@ mod tests {
         .unwrap();
         let question = "Where are café retry delays set?";
 
-        let reply = live_candidates(root, question, &[], 1, Some(10), 7_500, &[])
+        let reply = live_candidates(root, question, &[], 1, Some(10), 7_500, Focus::Question)
             .unwrap()
             .text;
         assert!(reply.contains("1. settings/region.toml:1-3"), "{reply}");
@@ -838,7 +887,7 @@ mod tests {
         );
 
         let scope = vec!["**/*.yml".into()];
-        let compact = live_candidates(root, question, &scope, 1, None, 7_500, &[])
+        let compact = live_candidates(root, question, &scope, 1, None, 7_500, Focus::Question)
             .unwrap()
             .text;
         assert!(compact.contains("settings/default.yml:1-1"), "{compact}");
@@ -851,14 +900,14 @@ mod tests {
             1,
             Some(10),
             7_500,
-            &[],
+            Focus::Question,
         )
         .unwrap()
         .text;
         assert!(!ignored.contains("CAFÉ_RETRY_DELAYS"), "{ignored}");
 
         for cap in [1, 3, 45, 120, 250] {
-            let reply = live_candidates(root, question, &[], 1, Some(10), cap, &[])
+            let reply = live_candidates(root, question, &[], 1, Some(10), cap, Focus::Question)
                 .unwrap()
                 .text;
             assert!(reply.len() <= cap, "budget {cap}: {reply}");

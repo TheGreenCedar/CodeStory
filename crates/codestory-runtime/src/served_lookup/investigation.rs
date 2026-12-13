@@ -1,3 +1,4 @@
+use super::source_candidates::Focus;
 use super::*;
 use crate::callable_search::{self, CallableCoverage, literal_names, short_name, word_boundary};
 use std::ops::Range;
@@ -96,7 +97,7 @@ pub fn find_implementations(
             }
             append_sections(&mut explicit.text, &[&related, &mentions], max_bytes);
         }
-        if let Some(names) = explicit.answered_names(question) {
+        if let Some((names, additional)) = explicit.answered_names(question) {
             if remaining_hits > 0
                 && question.split(word_boundary).any(|term| {
                     term.eq_ignore_ascii_case("test") || term.eq_ignore_ascii_case("tests")
@@ -112,6 +113,16 @@ pub fn find_implementations(
                     remaining_hits,
                 );
                 append_sections(&mut explicit.text, &[&tests], max_bytes);
+            }
+            remaining_bytes = max_bytes.saturating_sub(explicit.text.len());
+            if remaining_hits > 0
+                && (max_bytes == 0 || remaining_bytes > 0)
+                && !additional.is_empty()
+            {
+                return Ok((
+                    lookup_reply(String::new(), remaining_bytes, index.as_ref(), &[]),
+                    Some((additional, Focus::Related(explicit.helpers()))),
+                ));
             }
             supplemental = Some(String::new());
         }
@@ -149,7 +160,7 @@ pub fn find_implementations(
                     None,
                     &[],
                 ),
-                Some(question.to_owned()),
+                Some((question.to_owned(), Focus::Question)),
             )
         };
         let Some(mut index) = index else {
@@ -192,7 +203,13 @@ pub fn find_implementations(
         // source before settling for that weaker result.
         if !named_missing && let Some(changed) = changed_targets(&result, question) {
             let live = super::source_candidates::live_candidates(
-                root, question, file_globs, limit, body_lines, max_bytes, &changed,
+                root,
+                question,
+                file_globs,
+                limit,
+                body_lines,
+                max_bytes,
+                Focus::Changed(&changed),
             )?;
             if live.named || result.hits.is_empty() {
                 return Ok((lookup_reply(live.text, max_bytes, None, &[]), None));
@@ -294,7 +311,7 @@ pub fn find_implementations(
         if named_missing {
             let mut reply = lookup_reply(out, max_bytes, Some(&index), &[first_source.as_deref()]);
             reply.refresh_recommended |= result.refresh_recommended || stale > 0;
-            return Ok((reply, Some(named.join(" "))));
+            return Ok((reply, Some((named.join(" "), Focus::Question))));
         }
         let mut related = String::new();
         append_call_witnesses(
@@ -352,9 +369,14 @@ pub fn find_implementations(
         append_sections(&mut out, &[&related, &mentions], max_bytes);
         let mut reply = lookup_reply(out, max_bytes, Some(&index), &[first_source.as_deref()]);
         reply.refresh_recommended |= result.refresh_recommended || stale > 0;
-        Ok((reply, roots.is_empty().then(|| question.to_owned())))
+        Ok((
+            reply,
+            roots
+                .is_empty()
+                .then(|| (question.to_owned(), Focus::Question)),
+        ))
     })?;
-    if let Some(terms) = live_query {
+    if let Some((terms, focus)) = live_query {
         let live = super::source_candidates::live_candidates(
             root,
             &terms,
@@ -362,7 +384,7 @@ pub fn find_implementations(
             remaining_hits,
             body_lines.map(|_| explicit.bodies.remaining),
             remaining_bytes,
-            &[],
+            focus,
         )?;
         reply.text = bound_reply(format!("{}{}", reply.text, live.text), remaining_bytes, &[]);
     }
